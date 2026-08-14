@@ -1,0 +1,83 @@
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "exchange-mail-mcp"
+version = "0.1.0"
+description = "Secure, auditable MCP server for on-premises Exchange mailboxes"
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+license = {text = "Proprietary"}
+dependencies = [
+    "anyio>=4.11,<5",
+    "beautifulsoup4>=4.13,<5",
+    "cryptography>=45,<47",
+    "email-validator>=2.2,<3",
+    "exchangelib==5.6.0",
+    "mcp==2.0.0",
+    "mcp-types==2.0.0",
+    "portalocker>=3.2,<5",
+    "pydantic>=2.12,<3",
+    "pydantic-settings>=2.12,<3",
+    "PyJWT>=2.10,<3",
+    "uvicorn>=0.35,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.18,<2",
+    "pytest>=8.4,<10",
+    "pytest-asyncio>=1.2,<2",
+    "pytest-cov>=7,<8",
+    "ruff>=0.13,<1",
+]
+
+[project.scripts]
+mail-mcp = "mail_mcp.cli:main"
+mail-mcp-server = "mail_mcp.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers --strict-config"
+testpaths = ["tests"]
+markers = [
+    "ews: requires an explicitly configured real Exchange test environment",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["mail_mcp"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_covered = true
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "ASYNC", "S", "RUF"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S104", "S106"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+packages = ["mail_mcp"]
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["exchangelib", "exchangelib.*"]
+ignore_missing_imports = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+warn_required_dynamic_aliases = true
