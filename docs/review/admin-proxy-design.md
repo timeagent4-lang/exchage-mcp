@@ -224,4 +224,3 @@ self._delegated_accounts: Dict[str, Account] = {}
 6. 验证草稿只在管理员 Drafts。
 7. 验证新邮件与代理回复的 From 均为管理员。
 8. 验证代理回复收件人来自原邮件发送者，且不要求原生线程关系。
-

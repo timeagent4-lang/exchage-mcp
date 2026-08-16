@@ -1,11 +1,11 @@
 diff --git a/review/admin-proxy/before/config.py b/review/admin-proxy/after/config.py
-index 31c0267..f366025 100644
+index 5938538..29ff70b 100644
 --- a/review/admin-proxy/before/config.py
 +++ b/review/admin-proxy/after/config.py
-@@ -1,37 +1,36 @@
+@@ -1 +1 @@
 -"""照片推断的现有 Outlook 配置。
 +"""个人邮箱与管理员代理邮箱共用的 Outlook 配置。
- 
+@@ -3,3 +3,6 @@
 -这不是生产源码的逐行副本，只复原手机照片中与本次改造相关的配置结构。
 -原实现通过 dataclass 保存员工登录名、邮箱、密码和 Exchange Server；个人请求也可以
 -由 ``mcpserver.py`` 直接传入这些字段，而不是必须调用 ``from_env()``。
@@ -15,49 +15,33 @@ index 31c0267..f366025 100644
 +2. 管理员配置只由服务器环境变量产生，不信任 Agent 或 HTTP 请求传入的管理员身份。
 +3. ``OUTLOOK_DELEGATED_MAILBOXES`` 是应用白名单，不是 Exchange 授权来源；Exchange
 +   仍会在真正打开邮箱时验证登录账号是否拥有 FullAccess。
- """
- 
- import os
- from dataclasses import dataclass
+@@ -10 +13 @@ from dataclasses import dataclass
 -from typing import Optional
 +from typing import Optional, Tuple
- 
- 
- @dataclass
- class OutlookConfig:
+@@ -15 +18 @@ class OutlookConfig:
 -    """保存一个个人 Outlook/EWS 客户端需要的连接参数。"""
 +    """保存一个 OutlookClient 所需的登录身份、主邮箱和代理邮箱范围。"""
- 
+@@ -17 +20 @@ class OutlookConfig:
 -    # landid 是登录 Exchange 的域账号或员工编号，不等同于目标邮箱地址。
 +    # landid 决定 Credentials 使用哪个账号登录 Exchange。
-     landid: Optional[str] = None
+@@ -19 +22 @@ class OutlookConfig:
 -    # email 是当前 Account 要打开的主邮箱地址。
 +    # email 决定客户端主 Account 打开哪个邮箱；管理员客户端中它就是固定发件邮箱。
-     email: Optional[str] = None
+@@ -21 +23,0 @@ class OutlookConfig:
 -    # password 来自环境变量或请求 Header 解密结果。
-     password: Optional[str] = None
+@@ -23 +24,0 @@ class OutlookConfig:
 -    # 内网 Exchange Server 地址；照片显示服务器地址来自环境变量。
-     server: Optional[str] = os.getenv("OUTLOOK_SERVER")
-     autodiscover: bool = True
-     access_type: str = "delegate"
+@@ -26,0 +28,2 @@ class OutlookConfig:
 +    # 空元组保证现有个人配置无需修改；只有管理员客户端会填充这份白名单。
 +    delegated_mailboxes: Tuple[str, ...] = ()
- 
-     @classmethod
-     def from_env(cls):
+@@ -30,5 +33 @@ class OutlookConfig:
 -        """从环境变量创建个人邮箱配置。
 -
 -        环境变量的精确命名根据照片推断。现有 MCP 请求路径通常直接从 Header 构造配置，
 -        这个方法主要用于脚本或本地运行。
 -        """
 +        """保留原有环境变量构造入口，避免破坏个人模式或现有脚本。"""
- 
-         landid = os.getenv("BEAC_LANDID")
-         email = os.getenv("OUTLOOK_EMAIL")
-@@ -43,10 +42,60 @@ class OutlookConfig:
- 
-         return cls(
-             landid=landid,
+@@ -46 +45,50 @@ class OutlookConfig:
 -            email=email,
 +            email=email.strip().lower(),
 +            password=password,
@@ -109,21 +93,16 @@ index 31c0267..f366025 100644
 +        return cls(
 +            landid=landid,
 +            email=normalized_admin_email,
-             password=password,
-             server=server,
-             autodiscover=False,
-             access_type="delegate",
+@@ -50,0 +99 @@ class OutlookConfig:
 +            delegated_mailboxes=delegated_mailboxes,
-         )
- 
 diff --git a/review/admin-proxy/before/mcpserver.py b/review/admin-proxy/after/mcpserver.py
-index 9d1b81c..bdcaddf 100644
+index c3af6ff..bdcaddf 100644
 --- a/review/admin-proxy/before/mcpserver.py
 +++ b/review/admin-proxy/after/mcpserver.py
-@@ -1,20 +1,43 @@
+@@ -1 +1 @@
 -"""照片推断的现有个人邮箱 FastMCP 入口。
 +"""在现有个人邮箱 MCP 上增加固定管理员代理邮箱工具。
- 
+@@ -3,3 +3,7 @@
 -这里只保留本次改造涉及的工具和调用链。真实文件约一千行，照片未覆盖的 MySQL、LLM、
 -日历和其他工具没有复原。最重要的现状是：每次请求从 Header 取得员工身份，创建一个只
 -操作该员工邮箱的 ``OutlookClient``。
@@ -134,19 +113,16 @@ index 9d1b81c..bdcaddf 100644
 +
 +MCP 层负责参数校验、跨邮箱聚合、JSON 序列化和错误映射；所有 EWS 读写仍由
 +``OutlookClient`` 完成。代理工具不会读取 MySQL 来决定邮箱权限。
- """
- 
+@@ -7,0 +12 @@
 +import base64
- import logging
- import os
+@@ -10 +15,5 @@ import os
 -from typing import Dict, Optional
 +from datetime import datetime
 +from functools import lru_cache
 +from typing import Callable, Dict, Iterable, List, Optional
 +from urllib.parse import quote
 +from zoneinfo import ZoneInfo
- 
- from dotenv import load_dotenv
+@@ -12,0 +22,8 @@ from dotenv import load_dotenv
 +from exchangelib import FileAttachment
 +from exchangelib.errors import (
 +    DoesNotExist,
@@ -155,11 +131,9 @@ index 9d1b81c..bdcaddf 100644
 +    ErrorServerBusy,
 +    ErrorTimeoutExpired,
 +)
- from fastmcp import Context, FastMCP
- from fastmcp.tools.tool import ToolResult
+@@ -14,0 +32 @@ from fastmcp.tools.tool import ToolResult
 +from mcp.types import BlobResourceContents, EmbeddedResource, TextContent
- 
- from config import OutlookConfig
+@@ -17 +35,6 @@ from config import OutlookConfig
 -from outlook_client import OutlookClient
 +from outlook_client import (
 +    AttachmentNotFoundError,
@@ -167,13 +141,7 @@ index 9d1b81c..bdcaddf 100644
 +    OutlookClient,
 +    UnsupportedAttachmentTypeError,
 +)
- from utils.rsa import decrypt_message
- 
- 
-@@ -22,9 +45,26 @@ load_dotenv()
- logger = logging.getLogger(__name__)
- mcp = FastMCP("outlook-email-mcp")
- 
+@@ -24,0 +48,17 @@ mcp = FastMCP("outlook-email-mcp")
 +SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 +MAX_LIMIT = 100
 +MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
@@ -191,29 +159,17 @@ index 9d1b81c..bdcaddf 100644
 +# 客户端初始化：个人请求身份与管理员服务器身份严格分离
 +# ---------------------------------------------------------------------------
 +
- 
- def _request_headers(ctx: Optional[Context]) -> Dict[str, str]:
+@@ -27 +67 @@ def _request_headers(ctx: Optional[Context]) -> Dict[str, str]:
 -    """从 FastMCP HTTP Context 读取请求 Header，并统一转为小写键。"""
 +    """从 FastMCP HTTP Context 读取 Header，并统一成小写键。"""
- 
-     if ctx is None:
-         return {}
-@@ -33,44 +73,395 @@ def _request_headers(ctx: Optional[Context]) -> Dict[str, str]:
- 
- 
- def initialize_outlook_client(headers: Dict[str, str]) -> OutlookClient:
+@@ -36,5 +76 @@ def initialize_outlook_client(headers: Dict[str, str]) -> OutlookClient:
 -    """根据请求中的员工身份创建个人 OutlookClient。
 -
 -    Header 名和 ``decrypt_message`` import 根据照片推断；内网合并时必须核对真实名称。
 -    个人路径的凭据由每次请求产生，不从管理员环境变量读取。
 -    """
 +    """保留现有个人邮箱入口：身份和密码由每次请求产生。"""
- 
-     landid = headers["x-lanid"]
-     email = headers["x-email"].strip().lower()
-     encrypted_password = headers["x-encrypted-password"]
-     password = decrypt_message(encrypted_password)
- 
+@@ -47,7 +83,37 @@ def initialize_outlook_client(headers: Dict[str, str]) -> OutlookClient:
 -    config = OutlookConfig(
 -        landid=landid,
 -        email=email,
@@ -258,10 +214,9 @@ index 9d1b81c..bdcaddf 100644
 +        operation,
 +        "INVALID_ARGUMENT",
 +        "limit 必须在 1 到 {} 之间".format(MAX_LIMIT),
-     )
+@@ -55 +120,0 @@ def initialize_outlook_client(headers: Dict[str, str]) -> OutlookClient:
 -    return OutlookClient(config)
- 
- 
+@@ -58,2 +123,72 @@ def initialize_outlook_client(headers: Dict[str, str]) -> OutlookClient:
 -def _email_to_dict(email):
 -    """把 exchangelib Message 转成现有工具可返回的 JSON 字典。"""
 +def _parse_optional_datetime(value: Optional[str]) -> Optional[datetime]:
@@ -336,25 +291,21 @@ index 9d1b81c..bdcaddf 100644
 +    ``email_id`` 是 Exchange EWS Item ID，后续详情、标记和附件调用必须与 ``mailbox``
 +    一起传回。``internet_message_id`` 只是 RFC 邮件头标识，不能替代 EWS Item ID。
 +    """
- 
-     sender = getattr(email, "sender", None)
-     received = getattr(email, "datetime_received", None)
+@@ -62,0 +198,3 @@ def _email_to_dict(email):
 +    text_body = getattr(email, "text_body", None)
 +    body_preview = str(text_body or getattr(email, "body", ""))[:500]
 +
-     return {
+@@ -64 +202 @@ def _email_to_dict(email):
 -        # email_id 是 EWS Item ID，不是邮件正文或 RFC Message-ID。
 +        "mailbox": mailbox.strip().lower(),
-         "email_id": email.id,
+@@ -65,0 +204 @@ def _email_to_dict(email):
 +        "internet_message_id": getattr(email, "message_id", None),
-         "subject": email.subject or "",
+@@ -67 +206 @@ def _email_to_dict(email):
 -        "sender": getattr(sender, "email_address", None),
 +        "sender": _recipient_to_dict(sender),
-         "datetime_received": received.isoformat() if received else None,
+@@ -69 +207,0 @@ def _email_to_dict(email):
 -        "body": str(getattr(email, "body", "")),
-         "is_read": bool(getattr(email, "is_read", False)),
-         "importance": str(getattr(email, "importance", "Normal")),
-         "has_attachments": bool(getattr(email, "has_attachments", False)),
+@@ -72,0 +211,78 @@ def _email_to_dict(email):
 +        "body_preview": body_preview,
 +    }
 +
@@ -433,7 +384,7 @@ index 9d1b81c..bdcaddf 100644
 +        "status": "error",
 +        "operation": operation,
 +        "error": error,
-     }
+@@ -73,0 +290,175 @@ def _email_to_dict(email):
 +    if mailbox_errors:
 +        structured["mailbox_errors"] = mailbox_errors
 +    return ToolResult(content=message, structured_content=structured)
@@ -609,21 +560,14 @@ index 9d1b81c..bdcaddf 100644
 +# ---------------------------------------------------------------------------
 +# 现有个人工具：继续使用请求 Header 中的员工身份
 +# ---------------------------------------------------------------------------
- 
- 
- @mcp.tool(name="search_emails", description="搜索当前员工自己的邮件")
-@@ -79,23 +470,22 @@ def search_emails(
-     limit: int = 10,
-     ctx: Optional[Context] = None,
- ) -> ToolResult:
+@@ -82 +473 @@ def search_emails(
 -    """调用个人 OutlookClient 搜索当前请求员工的 Inbox。"""
 +    """保留个人搜索，同时把工具 limit 明确传给客户端。"""
- 
+@@ -83,0 +475,3 @@ def search_emails(
 +    invalid = _validate_limit("search_emails", limit)
 +    if invalid:
 +        return invalid
-     try:
-         client = initialize_outlook_client(_request_headers(ctx))
+@@ -86,6 +480,6 @@ def search_emails(
 -        # 照片显示这里可能漏传 limit；before 保留这一疑似现状，after 会明确修正。
 -        emails = client.search(query)
 -        items = [_email_to_dict(email) for email in emails]
@@ -636,24 +580,17 @@ index 9d1b81c..bdcaddf 100644
 +            "search_emails",
 +            "找到 {} 封邮件".format(len(items)),
 +            {"query": query, "limit": limit, "count": len(items), "items": items},
-         )
-     except Exception as error:
+@@ -94,5 +488 @@ def search_emails(
 -        logger.exception("搜索当前员工邮件失败")
 -        return ToolResult(
 -            content="搜索邮件失败: {}".format(error),
 -            structured_content={"status": "error"},
 -        )
 +        return _map_outlook_exception("search_emails", error)
- 
- 
- @mcp.tool(name="get_email", description="读取当前员工的一封邮件")
-@@ -103,14 +493,18 @@ def get_email(
-     email_id: str,
-     ctx: Optional[Context] = None,
- ) -> ToolResult:
+@@ -106 +496 @@ def get_email(
 -    """根据 EWS Item ID 读取当前员工 Inbox 中的完整邮件。"""
 +    """保留个人详情工具，邮件归属由请求员工的 self.account 决定。"""
- 
+@@ -108,6 +498,10 @@ def get_email(
 -    client = initialize_outlook_client(_request_headers(ctx))
 -    email = client.get_email_by_id(email_id)
 -    return ToolResult(
@@ -670,16 +607,10 @@ index 9d1b81c..bdcaddf 100644
 +        )
 +    except Exception as error:
 +        return _map_outlook_exception("get_email", error)
- 
- 
- @mcp.tool(name="mark_email", description="标记当前员工邮件的已读状态")
-@@ -119,32 +513,44 @@ def mark_email(
-     is_read: bool,
-     ctx: Optional[Context] = None,
- ) -> ToolResult:
+@@ -122 +516 @@ def mark_email(
 -    """先从当前员工 Inbox 取邮件，再复用客户端已有的保存方法。"""
 +    """保留个人已读/未读行为。"""
- 
+@@ -124,7 +518,14 @@ def mark_email(
 -    client = initialize_outlook_client(_request_headers(ctx))
 -    email = client.get_email_by_id(email_id)
 -    success = client.mark_as_read(email) if is_read else client.mark_as_unread(email)
@@ -701,19 +632,13 @@ index 9d1b81c..bdcaddf 100644
 +        )
 +    except Exception as error:
 +        return _map_outlook_exception("mark_email", error)
- 
- 
- @mcp.tool(name="create_mail_draft", description="创建当前员工的邮件草稿")
- def create_mail_draft(
+@@ -135 +536 @@ def create_mail_draft(
 -    to_recipients: list[str],
 +    to_recipients: List[str],
-     subject: str,
-     body: str,
-     ctx: Optional[Context] = None,
- ) -> ToolResult:
+@@ -140 +541 @@ def create_mail_draft(
 -    """在当前请求员工的 Drafts 中创建邮件草稿。"""
 +    """保留个人 Drafts 行为，不改为管理员草稿。"""
- 
+@@ -142,6 +543,11 @@ def create_mail_draft(
 -    client = initialize_outlook_client(_request_headers(ctx))
 -    draft = client.create_mail_draft(subject, body, to_recipients)
 -    return ToolResult(
@@ -731,16 +656,17 @@ index 9d1b81c..bdcaddf 100644
 +        )
 +    except Exception as error:
 +        return _map_outlook_exception("create_mail_draft", error)
- 
- 
- @mcp.tool(name="reply_to_email", description="回复当前员工的一封邮件")
-@@ -154,18 +560,413 @@ def reply_to_email(
-     use_html: bool = False,
-     ctx: Optional[Context] = None,
- ) -> ToolResult:
+@@ -157 +563 @@ def reply_to_email(
 -    """使用 Exchange 原生 Reply，以当前员工邮箱身份回复。"""
 +    """保留个人邮箱 Exchange 原生 Reply。"""
-+
+@@ -159,7 +565,403 @@ def reply_to_email(
+-    client = initialize_outlook_client(_request_headers(ctx))
+-    email = client.get_email_by_id(email_id)
+-    success = client.reply_to_email(email, body, use_html)
+-    return ToolResult(
+-        content="回复成功" if success else "回复失败",
+-        structured_content={"email_id": email_id, "success": success},
+-    )
 +    try:
 +        client = initialize_outlook_client(_request_headers(ctx))
 +        email = client.get_email_by_id(email_id)
@@ -1028,14 +954,7 @@ index 9d1b81c..bdcaddf 100644
 +        )
 +    except Exception as error:
 +        return _map_outlook_exception("proxy_search_all_emails", error)
- 
--    client = initialize_outlook_client(_request_headers(ctx))
--    email = client.get_email_by_id(email_id)
--    success = client.reply_to_email(email, body, use_html)
--    return ToolResult(
--        content="回复成功" if success else "回复失败",
--        structured_content={"email_id": email_id, "success": success},
--    )
++
 +
 +# ---------------------------------------------------------------------------
 +# 新增：固定管理员草稿、发件和简化回复
@@ -1151,21 +1070,17 @@ index 9d1b81c..bdcaddf 100644
 +        )
 +    except Exception as error:
 +        return _map_outlook_exception("proxy_reply_email", error, source_mailbox)
- 
- 
- if __name__ == "__main__":
+@@ -169 +971 @@ if __name__ == "__main__":
 -    # 监听参数根据照片推断；审核包不会启动该服务。
 +    # 审核包不会启动服务；内网合并时沿用生产 mcp.run 的真实 transport/host/port。
-     mcp.run(transport="sse", host="0.0.0.0", port=8000)
--
 diff --git a/review/admin-proxy/before/outlook_client.py b/review/admin-proxy/after/outlook_client.py
-index 4e623c4..f6f4c79 100644
+index a5627fa..f6f4c79 100644
 --- a/review/admin-proxy/before/outlook_client.py
 +++ b/review/admin-proxy/after/outlook_client.py
-@@ -1,13 +1,18 @@
+@@ -1 +1 @@
 -"""照片推断的现有 OutlookClient 最小实现。
 +"""兼容个人邮箱并支持固定管理员代理访问的 OutlookClient。
- 
+@@ -3,3 +3,8 @@
 -本文件只复原本次管理员代理改造所依赖的个人邮箱路径。照片外的业务方法没有补写。
 -当前结构的关键特点是：``self.account`` 永远由 ``self.config.email`` 创建，所以一个
 -``OutlookClient`` 实例只能操作一个人的邮箱。
@@ -1177,19 +1092,10 @@ index 4e623c4..f6f4c79 100644
 +* 代理员工邮箱通过 ``get_delegated_account(mailbox)`` 按需创建，只用于读取和状态修改。
 +
 +本实现继续使用 EWS DELEGATE 模式，不引入 Impersonation、数据库白名单或新身份系统。
- """
- 
- import logging
- from datetime import datetime
+@@ -10 +15 @@ from datetime import datetime
 -from typing import Optional
 +from typing import Dict, Optional
- 
- from exchangelib import (
-     DELEGATE,
-@@ -29,6 +34,22 @@ from config import OutlookConfig
- logger = logging.getLogger(__name__)
- 
- 
+@@ -31,0 +37,16 @@ logger = logging.getLogger(__name__)
 +class OutlookClientError(Exception):
 +    """所有本地 OutlookClient 业务错误的基类。"""
 +
@@ -1206,26 +1112,14 @@ index 4e623c4..f6f4c79 100644
 +    """附件不是第一版支持的普通 FileAttachment。"""
 +
 +
- class FlagsStatus(ExtendedProperty):
-     """读取 Outlook 跟进标记的扩展 MAPI 属性。"""
- 
-@@ -37,26 +58,39 @@ class FlagsStatus(ExtendedProperty):
- 
- 
- try:
+@@ -40 +60,0 @@ try:
 -    # 重复注册会抛异常；原照片采用 try/except 保证模块重复导入时仍可运行。
-     Message.register("flag_status", FlagsStatus)
- except Exception:
+@@ -42,0 +63 @@ except Exception:
 +    # exchangelib 不允许重复注册同名字段；模块热加载时忽略已注册状态。
-     pass
- 
- 
- class OutlookClient:
+@@ -47 +68 @@ class OutlookClient:
 -    """封装当前员工单个邮箱的常用 EWS 操作。"""
 +    """同时提供现有个人邮箱操作和新增管理员代理邮箱操作。"""
- 
-     def __init__(self, config: OutlookConfig):
-         self.config = config
+@@ -51 +72,6 @@ class OutlookClient:
 -        # 现有实现初始化时立即连接，并把当前员工邮箱固定在 self.account。
 +
 +        # 缓存键为规范化后的邮箱地址，值为已经完成 EWS Account 初始化的代理邮箱。
@@ -1233,9 +1127,7 @@ index 4e623c4..f6f4c79 100644
 +        self._delegated_accounts: Dict[str, Account] = {}
 +
 +        # 对个人客户端，这里创建员工邮箱；对管理员客户端，这里创建固定管理员邮箱。
-         self.account = self._connect()
- 
-     def _connect(self) -> Account:
+@@ -55 +81,10 @@ class OutlookClient:
 -        """使用 config 中的登录凭据打开 config.email 对应邮箱。"""
 +        """创建当前客户端的主 Account，并保持原有初始化入口不变。"""
 +
@@ -1247,57 +1139,45 @@ index 4e623c4..f6f4c79 100644
 +        这是本次改造最关键的复用点。原 `_connect()` 固定使用 `self.config.email`；现在把
 +        目标邮箱变成参数，使管理员登录身份能够打开 Exchange 已经授权的其他邮箱。
 +        """
- 
-         try:
+@@ -58,2 +93 @@ class OutlookClient:
 -            # 照片显示现有内网环境使用 NoVerifyHTTPAdapter。
 -            # 这会关闭 TLS 证书验证，生产合并时应确认是否确有内部证书限制。
 +            # 保留照片中现有 TLS Adapter 行为，不在本次业务改造中另做证书体系迁移。
-             BaseProtocol.HTTP_ADAPTER_CLS = NoVerifyHTTPAdapter
- 
-             credentials = Credentials(
-@@ -68,66 +102,139 @@ class OutlookClient:
-                 credentials=credentials,
-             )
-             account = Account(
+@@ -71 +105 @@ class OutlookClient:
 -                primary_smtp_address=self.config.email,
 +                primary_smtp_address=mailbox,
-                 config=exchange_config,
-                 autodiscover=False,
-                 access_type=DELEGATE,
-             )
+@@ -76 +110 @@ class OutlookClient:
 -            logger.info("Outlook 邮箱连接成功: %s", self.config.email)
 +            logger.info("Exchange Account 初始化成功: mailbox=%s", mailbox)
-             return account
-         except Exception:
+@@ -79 +113,2 @@ class OutlookClient:
 -            logger.exception("Outlook 邮箱连接失败: %s", self.config.email)
 +            # 不记录 password；Exchange 真实异常继续抛给 MCP 层映射为稳定错误码。
 +            logger.exception("Exchange Account 初始化失败: mailbox=%s", mailbox)
-             raise
- 
+@@ -82,2 +117,2 @@ class OutlookClient:
 -    def get_calendar(self):
 -        """返回当前员工邮箱的默认日历目录。"""
 +    def get_delegated_account(self, mailbox: str) -> Account:
 +        """校验应用白名单，并按需返回代理邮箱 Account。
- 
+@@ -85 +120,3 @@ class OutlookClient:
 -        return self.account.calendar
 +        白名单检查发生在 `_create_account()` 前，因此不允许的邮箱不会收到 EWS 请求。
 +        通过白名单后，Exchange 仍会验证管理员登录身份对该邮箱是否有 FullAccess。
 +        """
- 
+@@ -87,2 +124,4 @@ class OutlookClient:
 -    def get_inbox(self):
 -        """返回当前员工邮箱的 Inbox。"""
 +        normalized_mailbox = mailbox.strip().lower()
 +        allowed = set(self.config.delegated_mailboxes)
 +        if normalized_mailbox not in allowed:
 +            raise MailboxNotAllowedError(normalized_mailbox)
- 
+@@ -90 +129,5 @@ class OutlookClient:
 -        return self.account.inbox
 +        account = self._delegated_accounts.get(normalized_mailbox)
 +        if account is None:
 +            account = self._create_account(normalized_mailbox)
 +            self._delegated_accounts[normalized_mailbox] = account
 +        return account
- 
+@@ -92,5 +135,3 @@ class OutlookClient:
 -    def search(self, keyword: str, limit: int = 10):
 -        """在当前员工 Inbox 的主题和正文中搜索关键字。"""
 -
@@ -1306,31 +1186,21 @@ index 4e623c4..f6f4c79 100644
 +    # ------------------------------------------------------------------
 +    # Account 级共用操作
 +    # ------------------------------------------------------------------
- 
+@@ -98 +139 @@ class OutlookClient:
 -    def get_emails(
 +    def _list_account_emails(
-         self,
+@@ -99,0 +141 @@ class OutlookClient:
 +        account: Account,
-         limit: int = 20,
-         unread_only: bool = False,
-         start_date: Optional[datetime] = None,
-         end_date: Optional[datetime] = None,
-     ):
+@@ -105 +147 @@ class OutlookClient:
 -        """按收件时间返回当前员工 Inbox 邮件。"""
 +        """针对传入 Account 构建邮件列表查询，个人与代理路径共用。"""
- 
+@@ -107 +149 @@ class OutlookClient:
 -        emails = self.get_inbox().all()
 +        emails = account.inbox.all()
-         if unread_only:
-             emails = emails.filter(is_read=False)
-         if start_date is not None:
-             emails = emails.filter(datetime_received__gte=start_date)
-         if end_date is not None:
-             emails = emails.filter(datetime_received__lte=end_date)
+@@ -113,0 +156,2 @@ class OutlookClient:
 +
 +        # 服务器端排序后切片，避免一次把整个 Inbox 拉到 MCP 进程。
-         return emails.order_by("-datetime_received")[:limit]
- 
+@@ -115,0 +160,64 @@ class OutlookClient:
 +    def _search_account_emails(
 +        self,
 +        account: Account,
@@ -1395,82 +1265,45 @@ index 4e623c4..f6f4c79 100644
 +            end_date,
 +        )
 +
-     def get_email_by_id(self, email_id: str):
+@@ -117 +225 @@ class OutlookClient:
 -        """使用 EWS Item ID 从当前员工 Inbox 获取一封邮件。"""
 +        """从当前个人主邮箱读取 EWS Item。"""
- 
+@@ -119 +227 @@ class OutlookClient:
 -        return self.get_inbox().get(id=email_id)
 +        return self._get_account_email(self.account, email_id)
- 
-     def create_mail_draft(self, subject: str, body: str, to_recipients):
+@@ -122 +230 @@ class OutlookClient:
 -        """在当前员工邮箱 Drafts 中创建新邮件草稿。"""
 +        """保留现有个人邮箱草稿行为。"""
- 
+@@ -124 +231,0 @@ class OutlookClient:
 -        recipients = [Mailbox(email_address=value) for value in to_recipients]
-         draft = Message(
-             account=self.account,
-             folder=self.account.drafts,
-             subject=subject,
-             body=body,
+@@ -130 +237 @@ class OutlookClient:
 -            to_recipients=recipients,
 +            to_recipients=self._recipient_mailboxes(to_recipients),
-             is_draft=True,
-         )
-         draft.save()
-@@ -141,9 +248,8 @@ class OutlookClient:
-         end_date: datetime,
-         attendees,
-     ):
+@@ -144 +251 @@ class OutlookClient:
 -        """保留照片中可见的会议草稿入口，管理员代理改造不改变它。"""
 +        """保留个人会议草稿，不扩展为管理员代理日历功能。"""
- 
+@@ -146 +252,0 @@ class OutlookClient:
 -        attendee_mailboxes = [Mailbox(email_address=value) for value in attendees]
-         draft = CalendarItem(
-             account=self.account,
-             folder=self.account.calendar,
-@@ -151,21 +257,21 @@ class OutlookClient:
-             body=body,
-             start=start_date,
-             end=end_date,
+@@ -154 +260 @@ class OutlookClient:
 -            required_attendees=attendee_mailboxes,
 +            required_attendees=self._recipient_mailboxes(attendees),
-             is_draft=True,
-         )
-         draft.save()
-         return draft
- 
-     def mark_as_read(self, message: Message) -> bool:
+@@ -161 +267 @@ class OutlookClient:
 -        """把已经取得的 Message 保存为已读。"""
 +        """保留现有 Message 级已读方法。"""
- 
-         message.is_read = True
-         message.save()
-         return True
- 
-     def mark_as_unread(self, message: Message) -> bool:
+@@ -168 +274 @@ class OutlookClient:
 -        """把已经取得的 Message 保存为未读。"""
 +        """保留现有 Message 级未读方法。"""
- 
-         message.is_read = False
-         message.save()
-@@ -177,14 +283,179 @@ class OutlookClient:
-         body: str,
-         use_html: bool = False,
-     ) -> bool:
+@@ -180 +286 @@ class OutlookClient:
 -        """使用当前员工邮箱执行 Exchange 原生 Reply。"""
 +        """保留个人邮箱原生 Reply，不改变现有个人工具的会话行为。"""
- 
-         try:
-             reply = original_email.create_reply()
+@@ -184 +290 @@ class OutlookClient:
 -            reply.body = HTMLBody(body) if use_html else body
 +            reply.body = self._body_value(body, use_html)
-             reply.send()
-             return True
-         except Exception:
+@@ -188 +294 @@ class OutlookClient:
 -            logger.exception("回复邮件失败")
 +            logger.exception("个人邮箱原生回复失败")
-             return False
- 
+@@ -189,0 +296,166 @@ class OutlookClient:
++
 +    # ------------------------------------------------------------------
 +    # 新增代理邮箱读取与状态操作
 +    # ------------------------------------------------------------------

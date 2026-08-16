@@ -49,4 +49,3 @@ class OutlookConfig:
             autodiscover=False,
             access_type="delegate",
         )
-

@@ -98,4 +98,3 @@ class OutlookConfig:
             access_type="delegate",
             delegated_mailboxes=delegated_mailboxes,
         )
-

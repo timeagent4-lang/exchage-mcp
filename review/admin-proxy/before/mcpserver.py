@@ -168,4 +168,3 @@ def reply_to_email(
 if __name__ == "__main__":
     # 监听参数根据照片推断；审核包不会启动该服务。
     mcp.run(transport="sse", host="0.0.0.0", port=8000)
-

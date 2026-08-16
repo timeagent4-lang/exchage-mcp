@@ -259,4 +259,3 @@ https://github.com/timeagent4-lang/exchage-mcp.git
 - 原项目是否还有统一日志、异常包装或收件人转换函数需要复用。
 
 这些不确定项已经集中记录，不会在交付说明中被描述为已验证事实。
-
