@@ -214,7 +214,117 @@ self._delegated_accounts: Dict[str, Account] = {}
 
 未知异常堆栈只进入服务器日志，不返回给 Agent。
 
-## 11. 明日内网验收
+## 11. 常见问题解释
+
+### 11.1 邮箱账号和密码存在哪里
+
+这里需要区分照片中的个人邮箱路径、本次设计的管理员路径，以及仓库原有实现。
+
+#### 本次设计的管理员路径
+
+管理员登录信息不是由代码生成，也不保存到数据库，而是由服务器部署环境或 Secret 注入：
+
+- `OUTLOOK_ADMIN_LANDID`
+- `OUTLOOK_ADMIN_EMAIL`
+- `OUTLOOK_ADMIN_PASSWORD`
+- `OUTLOOK_SERVER`
+
+完整消费链为：
+
+```text
+部署环境 / Secret / 未提交 Git 的 .env
+  -> load_dotenv()
+  -> OutlookConfig.from_admin_env()
+  -> initialize_admin_outlook_client()
+  -> OutlookClient._create_account()
+  -> Credentials(username=landid, password=password)
+  -> EWS
+```
+
+代码位置：
+
+- [`after/config.py`](../../review/admin-proxy/after/config.py) 的 `from_admin_env()` 读取环境变量；
+- [`after/mcpserver.py`](../../review/admin-proxy/after/mcpserver.py) 的 `initialize_admin_outlook_client()` 延迟创建并缓存管理员客户端；
+- [`after/outlook_client.py`](../../review/admin-proxy/after/outlook_client.py) 的 `_create_account()` 把账号密码交给 `exchangelib.Credentials`。
+
+审核分支没有包含任何真实账号或密码。因为这套推断代码保留了 `load_dotenv()`，服务器工作目录或父目录中的 `.env` 也可能被读取；`.env` 是明文文件，不得提交 Git。生产环境应由 Windows Service、受控启动脚本或 Secret 系统注入这些值。修改管理员账号、密码或白名单后必须重启进程，因为管理员客户端使用了进程内缓存。
+
+#### 照片中的个人邮箱路径
+
+个人邮箱路径从每次 HTTP 请求读取 `x-lanid`、`x-email` 和 `x-encrypted-password`，调用 `decrypt_message()` 后只在当前 MCP 进程内构造 `OutlookConfig` 和 `Credentials`。照片中的服务器代码没有展示调用方最初把员工密码保存在哪里，因此本设计不对此作额外假设。
+
+#### 仓库原有复杂实现
+
+仓库原实现从进程环境读取 `MAIL_MCP_EWS_USERNAME` 和 `MAIL_MCP_EWS_PASSWORD`。[`src/mail_mcp/config.py`](../../src/mail_mcp/config.py) 明确配置 `env_prefix="MAIL_MCP_"` 和 `env_file=None`，所以它不会自动读取仓库中的 `.env`；[`README.md`](../../README.md) 要求由 Windows Service、systemd 或受控启动脚本注入变量。
+
+SQLite 保存应用、成员、邮箱归属、审计和幂等状态，不保存 Exchange Service Account 密码。`SecretStr` 主要避免密码被配置对象直接打印到日志，不等于密码已经做了持久化加密。
+
+### 11.2 为什么代理查询有两个函数
+
+两个新增工具对应不同查询范围，而不是两套重复的 EWS 搜索逻辑：
+
+- `proxy_search_emails(mailbox, query, limit)`：只搜索调用方明确指定的一个白名单邮箱；
+- `proxy_search_all_emails(query, limit)`：遍历 `OUTLOOK_DELEGATED_MAILBOXES`，汇总所有成功邮箱的结果，按 `datetime_received` 全局倒序，再截取最终 `limit` 项。
+
+单邮箱调用链：
+
+```text
+proxy_search_emails
+  -> search_delegated_emails(mailbox)
+  -> get_delegated_account(mailbox)
+  -> _search_account_emails(account)
+  -> EWS
+```
+
+全部邮箱调用链：
+
+```text
+proxy_search_all_emails
+  -> _aggregate_mailboxes()
+  -> 对每个白名单邮箱调用同一个 search_delegated_emails()
+  -> 汇总、排序、截取
+```
+
+真正构造 `Q(subject__icontains=...) | Q(body__icontains=...)` 的底层函数只有 `_search_account_emails()` 一份。`proxy_search_all_emails()` 只是编排循环、部分失败和全局排序。
+
+另外，现有 `search_emails()` 仍保留用于员工个人邮箱。仓库原有复杂实现采用单一 `mail_search(mailbox?, ...)` 接口，由管理员指定一个邮箱，但没有一次搜索全部纳管邮箱的聚合语义。本次拆成两个代理工具，是为了让 Agent 明确选择“已知邮箱精确搜索”或“未知邮箱跨邮箱搜索”，并让两者的耗时、错误和返回结构保持清晰。
+
+如果所谓“两个函数”是指 MCP Tool 和 `OutlookClient` 方法各有一层，它们的职责也不同：MCP 层负责参数校验、结果序列化和错误映射，`OutlookClient` 层只负责 Account 选择和 EWS 调用。
+
+### 11.3 本次方法和仓库原实现的区别
+
+两套方法的共同点是：都使用一个服务器端固定登录身份，通过 `exchangelib` 和 EWS 打开不同目标邮箱。区别主要在授权模型和工程边界：
+
+| 方面 | 本次拟改造方案 | 仓库原有实现 |
+|---|---|---|
+| 目标 | 在照片中的个人邮箱 MCP 上小范围增加管理员代理能力 | 独立的企业邮件 MCP 安全体系 |
+| Exchange 访问方式 | `DELEGATE` + 每个目标邮箱授予管理员 `FullAccess` | `IMPERSONATION` + Exchange Impersonation Scope |
+| 邮箱范围 | 环境变量 `OUTLOOK_DELEGATED_MAILBOXES` | SQLite 中的 `applications` 和 `memberships` |
+| 调用者身份 | 个人工具读取请求 Header；管理员工具使用服务器固定身份 | 通过 RS256 JWT 识别应用、员工和角色 |
+| 邮件定位 | Agent 持有原始 `mailbox + email_id` | 返回带签名并绑定调用上下文的 `message_ref` |
+| 管理员发件身份 | 固定 `OUTLOOK_ADMIN_EMAIL` | 固定应用 `super_mailbox` |
+| 查询 | 单邮箱工具加全部白名单聚合工具 | `mail_search(mailbox?, ...)` 搜索一个授权邮箱 |
+| 写操作保护 | 不自动重试不确定的草稿、发件和回复 | 审批约束、幂等状态机、配额和追加式审计 |
+| 代码结构 | `mcpserver.py -> OutlookClient -> EWS` | MCP -> Domain Service -> Authorization -> Adapter -> EWS |
+
+因此，仓库原实现并不是没有实现“一个账号操作多个邮箱”，而是通过更通用、治理更完整的架构实现。本次方案是为了贴近现有照片代码、减少内网落地改动而选择的简化版本，代价是暂时没有仓库原实现那样完整的 JWT 鉴权、数据库授权、签名引用、审计、幂等和配额保护。
+
+### 11.4 为什么当前不使用 Microsoft Graph
+
+本设计的前提是邮箱实际存放在企业内网的 Exchange Server，而不是 Exchange Online。Microsoft 当前官方说明：Microsoft Graph 不支持直接访问 Exchange on-premises 邮箱；历史上的 Hybrid REST 集成也已从 2023 年 7 月起不可用。因此，对真正的本地 Exchange 邮箱，EWS 仍是当前可行接口：
+
+- [Migrate Exchange Web Services apps to Microsoft Graph](https://learn.microsoft.com/en-us/graph/migrate-exchange-web-services-overview)
+- [Use REST APIs to access mailboxes in Exchange hybrid deployments（deprecated）](https://learn.microsoft.com/en-us/graph/hybrid-rest-support)
+
+如果邮箱实际已经位于 Exchange Online，只是 MCP 部署在内网，则应重新评估 Graph。届时需要把邮箱用户名密码改成 Entra Application 的 OAuth2 客户端凭据或证书，并重做 Graph 权限/RBAC、Message ID、分页、查询、附件和回复调用，不是简单更换请求 URL。
+
+Exchange Online 从 2026 年 10 月开始淘汰 EWS 的计划不适用于本地 Exchange Server。Microsoft Exchange Team 明确说明本地 Exchange 的 EWS 不在这次退役范围内：
+
+- [Exchange Online EWS, Your Time is Almost Up](https://techcommunity.microsoft.com/blog/exchange/exchange-online-ews-your-time-is-almost-up/4492361)
+
+结论：邮箱确实位于本地 Exchange Server 时继续使用 EWS；邮箱位于 Exchange Online 时优先考虑 Graph。
+
+## 12. 明日内网验收
 
 1. 核对真实 Header、解密函数和依赖版本。
 2. 配置一个管理员测试邮箱和至少两个已授权代理测试邮箱。
