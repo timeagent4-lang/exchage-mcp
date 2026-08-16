@@ -24,11 +24,13 @@
 
 ## 建议审核顺序
 
-1. 先看 `before/mcpserver.py` 中个人请求 Header 到 `OutlookClient` 的现有链路。
-2. 再看 `after/config.py` 中管理员凭据和代理邮箱白名单从哪里产生、在哪里读取。
-3. 查看 `after/outlook_client.py` 中 `_connect()`、`_create_account()` 和 `get_delegated_account()`，理解登录身份与目标邮箱的区别。
-4. 查看 `after/mcpserver.py` 中 `proxy_*`、`admin_*` 工具参数、返回结构和聚合逻辑。
-5. 最后用 `changes.diff` 对照所有新增与修改。
+1. 先看 `../../docs/review/conversation-summary.md` 了解需求演变和已经批准的选择。
+2. 再看 `../../docs/review/admin-proxy-design.md` 了解最终架构、接口和权限边界。
+3. 查看 `before/mcpserver.py` 中个人请求 Header 到 `OutlookClient` 的现有链路。
+4. 查看 `after/config.py` 中管理员凭据和代理邮箱白名单从哪里产生、在哪里读取。
+5. 查看 `after/outlook_client.py` 中 `_connect()`、`_create_account()` 和 `get_delegated_account()`，理解登录身份与目标邮箱的区别。
+6. 查看 `after/mcpserver.py` 中 `proxy_*`、`admin_*` 工具参数、返回结构和聚合逻辑。
+7. 最后用 `changes.diff` 对照所有新增与修改。
 
 ## 内网合并前必须核对
 
@@ -56,4 +58,3 @@
 ```
 
 应用白名单只决定 MCP 是否允许尝试访问；最终能否打开目标邮箱仍由 Exchange 权限决定。
-
