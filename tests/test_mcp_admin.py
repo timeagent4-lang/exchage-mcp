@@ -1,0 +1,98 @@
+import logging
+from types import SimpleNamespace
+
+import pytest
+
+
+class FakeContext:
+    def __init__(self, headers):
+        self.headers = headers
+
+    def get_http_request(self):
+        return SimpleNamespace(headers=self.headers)
+
+
+def set_admin_identity(monkeypatch):
+    monkeypatch.setenv("OUTLOOK_ADMIN_LANDID", "DOMAIN\\Admin01")
+    monkeypatch.setenv("OUTLOOK_ADMIN_EMAIL", "admin@example.com")
+
+
+def test_matching_gateway_identity_gets_cached_admin_client(
+    monkeypatch, load_mcp_server
+):
+    server = load_mcp_server()
+    set_admin_identity(monkeypatch)
+    sentinel = object()
+    monkeypatch.setattr(server, "initialize_admin_outlook_client", lambda: sentinel)
+
+    result = server._admin_client(
+        FakeContext({"X-LanId": "domain\\admin01", "X-Email": "ADMIN@example.com"})
+    )
+
+    assert result is sentinel
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"x-lanid": "DOMAIN\\Admin01"},
+        {"x-email": "admin@example.com"},
+        {"x-lanid": "DOMAIN\\Other", "x-email": "admin@example.com"},
+        {"x-lanid": "DOMAIN\\Admin01", "x-email": "other@example.com"},
+    ],
+)
+def test_non_admin_identity_is_rejected_before_client_initialization(
+    monkeypatch, load_mcp_server, headers
+):
+    server = load_mcp_server()
+    set_admin_identity(monkeypatch)
+    monkeypatch.setattr(
+        server,
+        "initialize_admin_outlook_client",
+        lambda: pytest.fail("EWS client must not initialize"),
+    )
+
+    with pytest.raises(PermissionError):
+        server._admin_client(FakeContext(headers))
+
+
+def test_personal_client_initialization_does_not_log_encrypted_password(
+    monkeypatch, caplog, load_mcp_server
+):
+    server = load_mcp_server()
+    encrypted = "encrypted-value-that-must-not-enter-logs"
+    monkeypatch.setattr(server, "decrypt_message_1", lambda value: "plain-password")
+    monkeypatch.setattr(server, "OutlookClient", lambda config: config)
+    caplog.set_level(logging.INFO, logger=server.__name__)
+
+    server.initialize_outlook_client(
+        {
+            "x-lanid": "DOMAIN\\User01",
+            "x-email": "user@example.com",
+            "x-encrypted-password": encrypted,
+        }
+    )
+
+    assert encrypted not in caplog.text
+    assert "plain-password" not in caplog.text
+
+
+def test_main_does_not_dump_environment_and_keeps_production_port(
+    monkeypatch, capsys, load_mcp_server
+):
+    import runpy
+
+    server = load_mcp_server()
+    sentinel = "environment-secret-that-must-not-enter-stdout"
+    monkeypatch.setenv("OUTLOOK_ADMIN_PASSWORD", sentinel)
+    server.FastMCP.runs.clear()
+
+    runpy.run_module("mcp_server", run_name="__main__")
+
+    assert sentinel not in capsys.readouterr().out
+    assert server.FastMCP.runs[-1] == {
+        "transport": "sse",
+        "host": "0.0.0.0",
+        "port": 7701,
+    }
