@@ -321,11 +321,11 @@ def create_mail_draft( subject, body, to_emails = '', ctx: Context = None) -> To
             request = ctx.get_http_request()
 
             headers = request.headers
-            logger.info(f"<<create_mail_draft>>方法被调用，入参数为： subject:{subject}\n,body:{body}\n,to_emails:{to_emails}")
+            logger.info("<<create_mail_draft>>方法被调用")
         outlook_client = initialize_outlook_client( headers )
 
         to_emails = to_emails.split(';')
-        outlook_client.create_mail_draft(subject, body, to_emails)
+        outlook_client.create_email_draft(subject, body, to_emails)
         return ToolResult(content = "create_mail_draft 执行成功")
     except Exception as e:
         logger.error(f"创建邮件草稿失败: {str(e)}")
@@ -348,7 +348,7 @@ def create_meeting( subject, body, to_emails = '',start_date=None,end_date=None,
             request = ctx.get_http_request()
 
             headers = request.headers
-            logger.info(f"<<create_meeting>>方法被调用，入参数为： subject:{subject}\n,body:{body}\n,to_emails:{to_emails}\n,start_date:{start_date}\n,end_date:{end_date}")
+            logger.info("<<create_meeting>>方法被调用")
 
         outlook_client = initialize_outlook_client( headers )
         tz = ZoneInfo('Asia/Shanghai')

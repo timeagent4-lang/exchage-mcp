@@ -96,3 +96,86 @@ def test_main_does_not_dump_environment_and_keeps_production_port(
         "host": "0.0.0.0",
         "port": 7701,
     }
+
+
+def test_personal_draft_routes_to_real_client_method(monkeypatch, load_mcp_server):
+    server = load_mcp_server()
+    calls = []
+
+    class DraftClient:
+        def __init__(self, config):
+            self.config = config
+
+        def create_email_draft(self, subject, body, to_emails):
+            calls.append((subject, body, to_emails))
+
+    monkeypatch.setattr(server, "decrypt_message_1", lambda value: "plain-password")
+    monkeypatch.setattr(server, "OutlookClient", DraftClient)
+
+    result = server.create_mail_draft(
+        "draft-subject",
+        "draft-body",
+        "recipient@example.com",
+        FakeContext(
+            {
+                "x-lanid": "DOMAIN\\User01",
+                "x-email": "user@example.com",
+                "x-encrypted-password": "encrypted-password",
+            }
+        ),
+    )
+
+    assert result.content == "create_mail_draft 执行成功"
+    assert calls == [
+        ("draft-subject", "draft-body", ["recipient@example.com"])
+    ]
+
+
+def test_personal_draft_and_meeting_do_not_log_request_content(
+    monkeypatch, caplog, load_mcp_server
+):
+    server = load_mcp_server()
+
+    class PersonalClient:
+        def __init__(self, config):
+            self.config = config
+
+        def create_email_draft(self, subject, body, to_emails):
+            pass
+
+        def create_meeting_draft(
+            self, subject, body, to_emails, start_date, end_date
+        ):
+            pass
+
+    monkeypatch.setattr(server, "decrypt_message_1", lambda value: "plain-password")
+    monkeypatch.setattr(server, "OutlookClient", PersonalClient)
+    caplog.set_level(logging.INFO, logger=server.__name__)
+    headers = {
+        "x-lanid": "DOMAIN\\User01",
+        "x-email": "user@example.com",
+        "x-encrypted-password": "encrypted-password",
+    }
+
+    server.create_mail_draft(
+        "draft-subject-sentinel",
+        "draft-body-sentinel",
+        "draft-recipient-sentinel@example.com",
+        FakeContext(headers),
+    )
+    server.create_meeting(
+        "meeting-subject-sentinel",
+        "meeting-body-sentinel",
+        "meeting-recipient-sentinel@example.com",
+        ctx=FakeContext(headers),
+    )
+
+    for sentinel in (
+        "draft-subject-sentinel",
+        "draft-body-sentinel",
+        "draft-recipient-sentinel@example.com",
+        "meeting-subject-sentinel",
+        "meeting-body-sentinel",
+        "meeting-recipient-sentinel@example.com",
+    ):
+        assert sentinel not in caplog.text
