@@ -182,6 +182,45 @@ def test_personal_draft_and_meeting_do_not_log_request_content(
         assert sentinel not in caplog.text
 
 
+def test_personal_mcp_tool_exception_log_excludes_sensitive_payload(
+    monkeypatch, caplog, load_mcp_server
+):
+    server = load_mcp_server()
+    sentinels = (
+        "SOAP_BODY_SECRET_SENTINEL",
+        "CREDENTIAL_SECRET_SENTINEL",
+        "AUTHORIZATION_HEADER_SECRET_SENTINEL",
+    )
+
+    class FailingPersonalClient:
+        def create_email_draft(self, subject, body, to_emails):
+            raise RuntimeError(" | ".join(sentinels))
+
+    monkeypatch.setattr(
+        server, "initialize_outlook_client", lambda headers: FailingPersonalClient()
+    )
+    caplog.set_level(logging.ERROR, logger=server.__name__)
+
+    result = server.create_mail_draft(
+        "subject",
+        "body",
+        "recipient@example.com",
+        FakeContext(
+            {
+                "x-lanid": "DOMAIN\\User01",
+                "x-email": "user@example.com",
+                "x-encrypted-password": "encrypted-password",
+            }
+        ),
+    )
+
+    assert result.content == "create_mail_draft 执行失败"
+    for sentinel in sentinels:
+        assert sentinel not in caplog.text
+    assert "Traceback (most recent call last)" not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
 MANAGEMENT_CALLS = [
     ("proxy_list_emails", {"mailbox": "user1@example.com"}),
     ("proxy_list_all_emails", {}),

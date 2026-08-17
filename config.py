@@ -30,14 +30,18 @@ class OutlookConfig:
         landid = os.getenv("OUTLOOK_ADMIN_LANDID")
         email = os.getenv("OUTLOOK_ADMIN_EMAIL")
         password = os.getenv("OUTLOOK_ADMIN_PASSWORD")
-        server = os.getenv("outlook_host") or os.getenv("OUTLOOK_SERVER")
+        server = os.getenv("outlook_host")
+        if not server or not server.strip():
+            server = os.getenv("OUTLOOK_SERVER")
         required = {
             "OUTLOOK_ADMIN_LANDID": landid,
             "OUTLOOK_ADMIN_EMAIL": email,
             "OUTLOOK_ADMIN_PASSWORD": password,
             "outlook_host/OUTLOOK_SERVER": server,
         }
-        missing = [name for name, value in required.items() if not value]
+        missing = [
+            name for name, value in required.items() if not value or not value.strip()
+        ]
         if missing:
             raise ValueError("缺少管理员邮箱配置: " + ", ".join(missing))
 
@@ -56,7 +60,7 @@ class OutlookConfig:
             landid=landid.strip(),
             email=normalized_email,
             password=password,
-            server=server,
+            server=server.strip(),
             autodiscover=False,
             access_type="delegate",
             delegated_mailboxes=delegated_mailboxes,

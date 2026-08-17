@@ -7,10 +7,8 @@ import logging
 from functools import lru_cache
 from typing import List, Dict, Any, Optional
 
-import traceback
 from fastmcp import FastMCP
 from fastmcp import Context
-from fastmcp.server.dependencies import get_http_request
 from fastmcp.tools.tool import ToolResult
 from fastmcp.prompts.prompt import TextContent
 from dateutil import parser
@@ -128,7 +126,7 @@ def list_emails( ctx: Context = None) -> ToolResult:
         return ToolResult(content = "list_emails 执行成功",
                           structured_content={"results": result} )
     except Exception as e:
-        logger.error(f"获取邮件列表失败: {str(e)} \n {traceback.format_exc()}")
+        logger.error("获取邮件列表失败: error_type=%s", e.__class__.__name__)
         return ToolResult(content = "list_emails 执行失败",
                           structured_content={"results": None})
 
@@ -202,7 +200,7 @@ def todo_emails(ctx: Context = None) -> ToolResult:
         return ToolResult(content = "todo_emails 执行成功",
                           structured_content={"results": summary})
     except Exception as e:
-        logger.error(f"获取邮件待办事项功能失败: {str(e)}\n {traceback.format_exc()}")
+        logger.error("获取邮件待办事项功能失败: error_type=%s", e.__class__.__name__)
         return ToolResult(content = "todo_emails 执行失败",
                           structured_content={"results": ""})
 
@@ -254,7 +252,10 @@ def summary_yesterday(unread_only: bool = False, ctx: Context = None)-> ToolResu
         return ToolResult(content = "summary_yesterday 执行成功",
                           structured_content={"results": summary})
     except Exception as e:
-        logger.error(f"查看昨日邮件summary_yesterday功能失败: {str(e)}")
+        logger.error(
+            "查看昨日邮件summary_yesterday功能失败: error_type=%s",
+            e.__class__.__name__,
+        )
         return ToolResult(content = "summary_yesterday 执行失败",
                           structured_content={"results": ""})
 
@@ -305,7 +306,7 @@ def search_mail(query,
         return ToolResult(content = "search_mail 执行成功",
                           structured_content={"results": result})
     except Exception as e:
-        logger.error(f"搜索邮件列表失败: {str(e)}")
+        logger.error("搜索邮件列表失败: error_type=%s", e.__class__.__name__)
         return ToolResult(content = "search_mail 执行失败",
                           structured_content={"results": []})
 
@@ -333,7 +334,7 @@ def create_mail_draft( subject, body, to_emails = '', ctx: Context = None) -> To
         outlook_client.create_email_draft(subject, body, to_emails)
         return ToolResult(content = "create_mail_draft 执行成功")
     except Exception as e:
-        logger.error(f"创建邮件草稿失败: {str(e)}")
+        logger.error("创建邮件草稿失败: error_type=%s", e.__class__.__name__)
         return ToolResult(content = "create_mail_draft 执行失败")
 
 @mcp.tool(name="create_meeting", exclude_args=['ctx'])
@@ -379,7 +380,7 @@ def create_meeting( subject, body, to_emails = '',start_date=None,end_date=None,
         outlook_client.create_meeting_draft(subject, body, to_emails, start_date, end_date)
         return ToolResult(content = "create_meeting 执行成功")
     except Exception as e:
-        logger.error(f"create_meeting 执行失败: {str(e)}")
+        logger.error("create_meeting 执行失败: error_type=%s", e.__class__.__name__)
         return ToolResult(content = "create_meeting 执行失败")
 
 # @mcp.tool(name="list_meetings",description="列出日程中的会议",enabled=True)
@@ -446,7 +447,7 @@ def list_meetings(#start_date: datetime = None,
                           structured_content={"results": result})
 
     except Exception as e:
-        logger.error(f"获取会议列表失败: {str(e)}")
+        logger.error("获取会议列表失败: error_type=%s", e.__class__.__name__)
         return ToolResult(content = "list_meetings 执行失败",
                           structured_content={"results": []})
 
@@ -487,7 +488,7 @@ def get_email_details(email_id: str, mark_read: bool = True) -> Dict[str, Any]:
             "has_attachments": hasattr(email, 'attachments') and len(email.attachments) > 0
         }
     except Exception as e:
-        logger.error(f"获取邮件详情失败: {str(e)}")
+        logger.error("获取邮件详情失败: error_type=%s", e.__class__.__name__)
         raise Exception(f"获取邮件详情失败: {str(e)}")
 
 # @mcp.tool(name="reply_to_email",description="回复邮件",enabled=False)
@@ -516,7 +517,7 @@ def reply_to_email(email_id: str, body: str, use_html: bool = False) -> Dict[str
         else:
             raise Exception("回复发送失败")
     except Exception as e:
-        logger.error(f"回复邮件失败: {str(e)}")
+        logger.error("回复邮件失败: error_type=%s", e.__class__.__name__)
         raise Exception(f"回复邮件失败: {str(e)}")
 
 # @mcp.tool()
@@ -538,7 +539,7 @@ def mark_email_read(email_id: str) -> Dict[str, Any]:
         else:
             raise Exception("标记邮件为已读失败")
     except Exception as e:
-        logger.error(f"标记邮件为已读失败: {str(e)}")
+        logger.error("标记邮件为已读失败: error_type=%s", e.__class__.__name__)
         raise Exception(f"标记邮件为已读失败: {str(e)}")
 
 # @mcp.tool()
@@ -560,7 +561,7 @@ def mark_email_unread(email_id: str) -> Dict[str, Any]:
         else:
             raise Exception("标记邮件为未读失败")
     except Exception as e:
-        logger.error(f"标记邮件为未读失败: {str(e)}")
+        logger.error("标记邮件为未读失败: error_type=%s", e.__class__.__name__)
         raise Exception(f"标记邮件为未读失败: {str(e)}")
 
 
@@ -887,7 +888,7 @@ def initialize_outlook_client(headers:Dict=None):
         return outlook_client
 
     except Exception as e:
-        logger.error(f"Outlook客户端初始化失败: {str(e)}")
+        logger.error("Outlook客户端初始化失败: error_type=%s", e.__class__.__name__)
         raise
 
 if __name__ == "__main__":

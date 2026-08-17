@@ -209,7 +209,7 @@ class OutlookClient:
             # 保存到草稿文件夹
             new_draft.save()
         except Exception as e:
-            logger.error(f"存入草稿箱失败: {str(e)}")
+            logger.error("存入草稿箱失败: error_type=%s", e.__class__.__name__)
             return False
 
     def create_meeting_draft(self, subject, body, to_emails,start_date=None,end_date=None):
@@ -230,7 +230,7 @@ class OutlookClient:
             )
             new_draft.save(send_meeting_invitations='SendToAllAndSaveCopy')
         except Exception as e:
-            logger.error(f"存入草稿箱失败: {str(e)}")
+            logger.error("存入会议草稿箱失败: error_type=%s", e.__class__.__name__)
             return False
 
 
@@ -277,7 +277,7 @@ class OutlookClient:
         try:
             return self.account.inbox.get(id=message_id)
         except Exception as e:
-            logger.error(f"获取邮件失败: {str(e)}")
+            logger.error("获取邮件失败: error_type=%s", e.__class__.__name__)
             return None
 
     def mark_as_read(self, message: Message) -> bool:
@@ -287,7 +287,7 @@ class OutlookClient:
             message.save()
             return True
         except Exception as e:
-            logger.error(f"标记邮件为已读失败: {str(e)}")
+            logger.error("标记邮件为已读失败: error_type=%s", e.__class__.__name__)
             return False
 
     def mark_as_unread(self, message: Message) -> bool:
@@ -297,7 +297,7 @@ class OutlookClient:
             message.save()
             return True
         except Exception as e:
-            logger.error(f"标记邮件为未读失败: {str(e)}")
+            logger.error("标记邮件为未读失败: error_type=%s", e.__class__.__name__)
             return False
 
     def reply_to_email(self, original_email: Message, body: str, html: bool = False) -> bool:
@@ -313,7 +313,7 @@ class OutlookClient:
             logger.info("回复已发送")
             return True
         except Exception as e:
-            logger.error(f"回复邮件失败: {str(e)}")
+            logger.error("回复邮件失败: error_type=%s", e.__class__.__name__)
             return False
 
 if __name__ == "__main__":

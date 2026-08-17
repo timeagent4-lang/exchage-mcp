@@ -1,3 +1,4 @@
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -189,3 +190,24 @@ def test_admin_draft_and_send_use_admin_primary_account(monkeypatch):
     ) is True
     assert created[-1].sent is True
     assert created[-1].kwargs["account"] is client.account
+
+
+def test_ews_exception_log_excludes_sensitive_payload(caplog):
+    sentinels = (
+        "SOAP_BODY_SECRET_SENTINEL",
+        "CREDENTIAL_SECRET_SENTINEL",
+        "AUTHORIZATION_HEADER_SECRET_SENTINEL",
+    )
+
+    def fail_get(**kwargs):
+        raise RuntimeError(" | ".join(sentinels))
+
+    client = bare_client()
+    client.account.inbox = SimpleNamespace(get=fail_get)
+    caplog.set_level(logging.ERROR, logger=module.__name__)
+
+    assert client.get_email_by_id("item-1") is None
+    for sentinel in sentinels:
+        assert sentinel not in caplog.text
+    assert "Traceback (most recent call last)" not in caplog.text
+    assert "RuntimeError" in caplog.text
