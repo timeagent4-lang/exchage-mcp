@@ -18,12 +18,13 @@ def clear_admin_env(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
-def test_admin_config_uses_real_outlook_host_and_normalizes_allowlist(monkeypatch):
+def test_admin_config_uses_same_server_source_as_personal_config(monkeypatch):
     clear_admin_env(monkeypatch)
     monkeypatch.setenv("OUTLOOK_ADMIN_LANDID", " DOMAIN\\Admin01 ")
     monkeypatch.setenv("OUTLOOK_ADMIN_EMAIL", " Admin@Example.com ")
     monkeypatch.setenv("OUTLOOK_ADMIN_PASSWORD", " server-secret ")
-    monkeypatch.setenv("outlook_host", " ews.internal.example ")
+    monkeypatch.setenv("OUTLOOK_SERVER", "shared-ews.internal.example")
+    monkeypatch.setenv("outlook_host", " stale-ews.internal.example ")
     monkeypatch.setenv(
         "OUTLOOK_DELEGATED_MAILBOXES",
         " User1@Example.com, user2@example.com,USER1@example.com ",
@@ -32,7 +33,8 @@ def test_admin_config_uses_real_outlook_host_and_normalizes_allowlist(monkeypatc
     config = OutlookConfig.from_admin_env()
 
     assert config.landid == "DOMAIN\\Admin01"
-    assert config.server == "ews.internal.example"
+    assert config.server == OutlookConfig.from_env().server
+    assert config.server == "shared-ews.internal.example"
     assert config.email == "admin@example.com"
     assert config.password == " server-secret "
     assert config.delegated_mailboxes == (
@@ -41,13 +43,13 @@ def test_admin_config_uses_real_outlook_host_and_normalizes_allowlist(monkeypatc
     )
 
 
-def test_admin_config_falls_back_to_outlook_server(monkeypatch):
+def test_admin_config_ignores_lowercase_host_when_outlook_server_is_set(monkeypatch):
     clear_admin_env(monkeypatch)
     monkeypatch.setenv("OUTLOOK_ADMIN_LANDID", "DOMAIN\\Admin01")
     monkeypatch.setenv("OUTLOOK_ADMIN_EMAIL", "admin@example.com")
     monkeypatch.setenv("OUTLOOK_ADMIN_PASSWORD", "server-secret")
-    monkeypatch.setenv("outlook_host", "   ")
     monkeypatch.setenv("OUTLOOK_SERVER", "legacy-ews.internal.example")
+    monkeypatch.setenv("outlook_host", "different-ews.internal.example")
 
     assert OutlookConfig.from_admin_env().server == "legacy-ews.internal.example"
 
@@ -58,7 +60,7 @@ def test_admin_config_falls_back_to_outlook_server(monkeypatch):
         ("OUTLOOK_ADMIN_LANDID", "OUTLOOK_ADMIN_LANDID"),
         ("OUTLOOK_ADMIN_EMAIL", "OUTLOOK_ADMIN_EMAIL"),
         ("OUTLOOK_ADMIN_PASSWORD", "OUTLOOK_ADMIN_PASSWORD"),
-        ("outlook_host", "outlook_host/OUTLOOK_SERVER"),
+        ("OUTLOOK_SERVER", "OUTLOOK_SERVER"),
     ],
 )
 def test_admin_config_rejects_whitespace_only_required_values(
@@ -69,7 +71,7 @@ def test_admin_config_rejects_whitespace_only_required_values(
         "OUTLOOK_ADMIN_LANDID": "DOMAIN\\Admin01",
         "OUTLOOK_ADMIN_EMAIL": "admin@example.com",
         "OUTLOOK_ADMIN_PASSWORD": "server-secret",
-        "outlook_host": "ews.internal.example",
+        "OUTLOOK_SERVER": "ews.internal.example",
     }
     values[blank_key] = " \t "
     for key, value in values.items():
@@ -91,7 +93,7 @@ def test_admin_mailbox_cannot_be_a_delegated_target(monkeypatch):
     monkeypatch.setenv("OUTLOOK_ADMIN_LANDID", "DOMAIN\\Admin01")
     monkeypatch.setenv("OUTLOOK_ADMIN_EMAIL", "admin@example.com")
     monkeypatch.setenv("OUTLOOK_ADMIN_PASSWORD", "server-secret")
-    monkeypatch.setenv("outlook_host", "ews.internal.example")
+    monkeypatch.setenv("OUTLOOK_SERVER", "ews.internal.example")
     monkeypatch.setenv("OUTLOOK_DELEGATED_MAILBOXES", "admin@example.com")
 
     with pytest.raises(ValueError, match="管理员邮箱"):

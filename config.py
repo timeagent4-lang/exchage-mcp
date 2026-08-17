@@ -30,14 +30,12 @@ class OutlookConfig:
         landid = os.getenv("OUTLOOK_ADMIN_LANDID")
         email = os.getenv("OUTLOOK_ADMIN_EMAIL")
         password = os.getenv("OUTLOOK_ADMIN_PASSWORD")
-        server = os.getenv("outlook_host")
-        if not server or not server.strip():
-            server = os.getenv("OUTLOOK_SERVER")
+        server = os.getenv("OUTLOOK_SERVER")
         required = {
             "OUTLOOK_ADMIN_LANDID": landid,
             "OUTLOOK_ADMIN_EMAIL": email,
             "OUTLOOK_ADMIN_PASSWORD": password,
-            "outlook_host/OUTLOOK_SERVER": server,
+            "OUTLOOK_SERVER": server,
         }
         missing = [
             name for name, value in required.items() if not value or not value.strip()

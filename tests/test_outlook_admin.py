@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -128,6 +129,41 @@ def test_get_delegated_attachment_returns_matching_attachment(monkeypatch):
     assert client.get_delegated_attachment(
         "user1@example.com", "item-1", "attachment-2"
     ) is expected
+
+
+def test_get_delegated_meetings_uses_allowlisted_account_calendar(monkeypatch):
+    meeting = SimpleNamespace(id="meeting-1")
+    calls = []
+
+    class FakeCalendarQuery:
+        def view(self, start, end):
+            calls.append(("view", start, end))
+            return self
+
+        def order_by(self, field):
+            calls.append(("order_by", field))
+            return self
+
+        def __getitem__(self, value):
+            calls.append(("slice", value))
+            return [meeting][value]
+
+    account = SimpleNamespace(calendar=FakeCalendarQuery())
+    client = bare_client()
+    monkeypatch.setattr(client, "get_delegated_account", lambda mailbox: account)
+    start = datetime(2026, 8, 17, 1, tzinfo=timezone.utc)
+    end = datetime(2026, 8, 18, 1, tzinfo=timezone.utc)
+
+    result = client.get_delegated_meetings(
+        "user1@example.com", start, end, limit=1
+    )
+
+    assert result == [meeting]
+    assert calls == [
+        ("view", start, end),
+        ("order_by", "start"),
+        ("slice", slice(None, 1, None)),
+    ]
 
 
 def test_reply_from_admin_sends_new_message_from_admin_account(monkeypatch):

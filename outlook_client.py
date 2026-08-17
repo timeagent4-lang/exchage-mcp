@@ -102,6 +102,15 @@ class OutlookClient:
                 return attachment
         raise AttachmentNotFoundError(attachment_id)
 
+    def get_delegated_meetings(
+        self, mailbox, start_date, end_date, limit=10
+    ):
+        calendar = self.get_delegated_account(mailbox).calendar
+        return (
+            calendar.view(start=start_date, end=end_date)
+            .order_by("start")[:limit]
+        )
+
     def mark_delegated_email(self, mailbox, email_id, is_read):
         message = self.get_delegated_email(mailbox, email_id)
         message.is_read = is_read
