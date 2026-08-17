@@ -331,7 +331,9 @@ def create_mail_draft( subject, body, to_emails = '', ctx: Context = None) -> To
         outlook_client = initialize_outlook_client( headers )
 
         to_emails = to_emails.split(';')
-        outlook_client.create_email_draft(subject, body, to_emails)
+        saved = outlook_client.create_email_draft(subject, body, to_emails)
+        if saved is False:
+            raise RuntimeError("草稿保存失败")
         return ToolResult(content = "create_mail_draft 执行成功")
     except Exception as e:
         logger.error("创建邮件草稿失败: error_type=%s", e.__class__.__name__)
@@ -630,7 +632,11 @@ def _proxy_email(mailbox, email, include_body=False):
 
 
 def _validated_limit(limit):
-    if not 1 <= limit <= 100:
+    if (
+        isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or not 1 <= limit <= 100
+    ):
         raise ValueError("limit 必须在 1 到 100 之间")
     return limit
 
@@ -640,6 +646,8 @@ def _optional_date(value):
 
 
 def _recipient_values(values, required=False):
+    if isinstance(values, str):
+        values = [values]
     result = [value.strip() for value in (values or []) if value and value.strip()]
     if required and not result:
         raise ValueError("至少需要一个收件人")
@@ -653,7 +661,12 @@ def _received_timestamp(email):
 
 @mcp.tool(name="proxy_list_emails", exclude_args=['ctx'])
 def proxy_list_emails(
-    mailbox, limit=20, unread_only=False, start_date=None, end_date=None, ctx=None
+    mailbox: str,
+    limit: int = 20,
+    unread_only: bool = False,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    ctx: Context = None,
 ):
     try:
         client = _admin_client(ctx)
@@ -675,7 +688,11 @@ def proxy_list_emails(
 
 @mcp.tool(name="proxy_list_all_emails", exclude_args=['ctx'])
 def proxy_list_all_emails(
-    limit=20, unread_only=False, start_date=None, end_date=None, ctx=None
+    limit: int = 20,
+    unread_only: bool = False,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    ctx: Context = None,
 ):
     try:
         client = _admin_client(ctx)
@@ -700,7 +717,9 @@ def proxy_list_all_emails(
 
 
 @mcp.tool(name="proxy_search_emails", exclude_args=['ctx'])
-def proxy_search_emails(mailbox, query, limit=10, ctx=None):
+def proxy_search_emails(
+    mailbox: str, query: str, limit: int = 10, ctx: Context = None
+):
     try:
         client = _admin_client(ctx)
         _validated_limit(limit)
@@ -716,7 +735,7 @@ def proxy_search_emails(mailbox, query, limit=10, ctx=None):
 
 
 @mcp.tool(name="proxy_search_all_emails", exclude_args=['ctx'])
-def proxy_search_all_emails(query, limit=20, ctx=None):
+def proxy_search_all_emails(query: str, limit: int = 20, ctx: Context = None):
     try:
         client = _admin_client(ctx)
         _validated_limit(limit)
@@ -736,7 +755,7 @@ def proxy_search_all_emails(query, limit=20, ctx=None):
 
 
 @mcp.tool(name="proxy_get_email", exclude_args=['ctx'])
-def proxy_get_email(mailbox, email_id, ctx=None):
+def proxy_get_email(mailbox: str, email_id: str, ctx: Context = None):
     try:
         client = _admin_client(ctx)
         email = client.get_delegated_email(mailbox, email_id)
@@ -748,12 +767,21 @@ def proxy_get_email(mailbox, email_id, ctx=None):
 
 
 @mcp.tool(name="proxy_get_attachment", exclude_args=['ctx'])
-def proxy_get_attachment(mailbox, email_id, attachment_id, ctx=None):
+def proxy_get_attachment(
+    mailbox: str, email_id: str, attachment_id: str, ctx: Context = None
+):
     try:
         client = _admin_client(ctx)
         attachment = client.get_delegated_attachment(mailbox, email_id, attachment_id)
-        content = bytes(getattr(attachment, "content", b""))
-        if len(content) > 10 * 1024 * 1024:
+        max_attachment_size = 10 * 1024 * 1024
+        attachment_size = getattr(attachment, "size", None)
+        if attachment_size is not None and attachment_size > max_attachment_size:
+            raise ValueError("附件超过 10 MiB 限制")
+        raw_content = getattr(attachment, "content", None)
+        if raw_content is None:
+            raise ValueError("仅支持文件附件")
+        content = bytes(raw_content)
+        if len(content) > max_attachment_size:
             raise ValueError("附件超过 10 MiB 限制")
         return _admin_success(
             "proxy_get_attachment",
@@ -771,7 +799,9 @@ def proxy_get_attachment(mailbox, email_id, attachment_id, ctx=None):
 
 
 @mcp.tool(name="proxy_mark_email", exclude_args=['ctx'])
-def proxy_mark_email(mailbox, email_id, is_read, ctx=None):
+def proxy_mark_email(
+    mailbox: str, email_id: str, is_read: bool, ctx: Context = None
+):
     try:
         client = _admin_client(ctx)
         client.mark_delegated_email(mailbox, email_id, is_read)
@@ -789,13 +819,13 @@ def proxy_mark_email(mailbox, email_id, is_read, ctx=None):
 
 @mcp.tool(name="admin_create_draft", exclude_args=['ctx'])
 def admin_create_draft(
-    to_recipients,
-    subject,
-    body,
-    cc_recipients=None,
-    bcc_recipients=None,
-    use_html=False,
-    ctx=None,
+    to_recipients: List[str],
+    subject: str,
+    body: str,
+    cc_recipients: Optional[List[str]] = None,
+    bcc_recipients: Optional[List[str]] = None,
+    use_html: bool = False,
+    ctx: Context = None,
 ):
     try:
         client = _admin_client(ctx)
@@ -822,13 +852,13 @@ def admin_create_draft(
 
 @mcp.tool(name="admin_send_email", exclude_args=['ctx'])
 def admin_send_email(
-    to_recipients,
-    subject,
-    body,
-    cc_recipients=None,
-    bcc_recipients=None,
-    use_html=False,
-    ctx=None,
+    to_recipients: List[str],
+    subject: str,
+    body: str,
+    cc_recipients: Optional[List[str]] = None,
+    bcc_recipients: Optional[List[str]] = None,
+    use_html: bool = False,
+    ctx: Context = None,
 ):
     try:
         client = _admin_client(ctx)
@@ -854,7 +884,13 @@ def admin_send_email(
 
 
 @mcp.tool(name="proxy_reply_email", exclude_args=['ctx'])
-def proxy_reply_email(source_mailbox, email_id, body, use_html=False, ctx=None):
+def proxy_reply_email(
+    source_mailbox: str,
+    email_id: str,
+    body: str,
+    use_html: bool = False,
+    ctx: Context = None,
+):
     try:
         client = _admin_client(ctx)
         result = client.reply_from_admin(

@@ -1,6 +1,6 @@
 import logging
 from typing import List, Optional, Dict, Any
-from exchangelib import Q, Account, Configuration, Credentials, DELEGATE, Message, CalendarItem, Mailbox, ExtendedProperty, Attendee, HTMLBody
+from exchangelib import Q, Account, Configuration, Credentials, DELEGATE, Message, CalendarItem, Mailbox, ExtendedProperty, Attendee
 from exchangelib.folders import Inbox
 from exchangelib.protocol import BaseProtocol, NoVerifyHTTPAdapter
 from config import OutlookConfig
@@ -40,7 +40,13 @@ class OutlookClient:
         self._delegated_accounts = {}
 
     def _connect(self) -> Account:
-        return self._create_account(self.config.email)
+        try:
+            account = self._create_account(self.config.email)
+            logger.info("成功连接到邮箱：%s", self.config.email)
+            return account
+        except Exception as e:
+            logger.error("连接失败: error_type=%s", e.__class__.__name__)
+            raise
 
     def _create_account(self, mailbox: str) -> Account:
         BaseProtocol.HTTP_ADAPTER_CLS = NoVerifyHTTPAdapter
@@ -108,7 +114,11 @@ class OutlookClient:
 
     @staticmethod
     def _body(body, use_html):
-        return HTMLBody(body) if use_html else body
+        if use_html:
+            from exchangelib import HTMLBody
+
+            return HTMLBody(body)
+        return body
 
     def create_admin_draft(
         self,

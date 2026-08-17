@@ -27,6 +27,46 @@ def bare_client(mailboxes=("user1@example.com",)):
     return client
 
 
+def test_module_import_does_not_require_htmlbody(monkeypatch):
+    import importlib.util
+    import sys
+    import types
+    from pathlib import Path
+
+    exchangelib = types.ModuleType("exchangelib")
+    for name in (
+        "Q",
+        "Account",
+        "Configuration",
+        "Credentials",
+        "DELEGATE",
+        "Message",
+        "CalendarItem",
+        "Mailbox",
+        "ExtendedProperty",
+        "Attendee",
+    ):
+        setattr(exchangelib, name, type(name, (), {}))
+
+    folders = types.ModuleType("exchangelib.folders")
+    folders.Inbox = type("Inbox", (), {})
+    protocol = types.ModuleType("exchangelib.protocol")
+    protocol.BaseProtocol = type("BaseProtocol", (), {})
+    protocol.NoVerifyHTTPAdapter = type("NoVerifyHTTPAdapter", (), {})
+
+    monkeypatch.setitem(sys.modules, "exchangelib", exchangelib)
+    monkeypatch.setitem(sys.modules, "exchangelib.folders", folders)
+    monkeypatch.setitem(sys.modules, "exchangelib.protocol", protocol)
+
+    spec = importlib.util.spec_from_file_location(
+        "outlook_client_without_htmlbody", Path(module.__file__)
+    )
+    imported = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(imported)
+
+    assert imported.OutlookClient._body("plain text", False) == "plain text"
+
+
 def test_delegated_account_rejects_non_allowlisted_mailbox_before_ews(monkeypatch):
     client = bare_client()
     monkeypatch.setattr(

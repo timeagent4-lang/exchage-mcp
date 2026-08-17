@@ -132,6 +132,33 @@ def test_personal_draft_routes_to_real_client_method(monkeypatch, load_mcp_serve
     ]
 
 
+def test_personal_draft_reports_client_save_failure(monkeypatch, load_mcp_server):
+    server = load_mcp_server()
+
+    class DraftClient:
+        def create_email_draft(self, subject, body, to_emails):
+            return False
+
+    monkeypatch.setattr(
+        server, "initialize_outlook_client", lambda headers: DraftClient()
+    )
+
+    result = server.create_mail_draft(
+        "draft-subject",
+        "draft-body",
+        "recipient@example.com",
+        FakeContext(
+            {
+                "x-lanid": "DOMAIN\\User01",
+                "x-email": "user@example.com",
+                "x-encrypted-password": "encrypted-password",
+            }
+        ),
+    )
+
+    assert result.content == "create_mail_draft 执行失败"
+
+
 def test_personal_draft_and_meeting_do_not_log_request_content(
     monkeypatch, caplog, load_mcp_server
 ):
@@ -421,6 +448,33 @@ def test_attachment_is_base64_and_never_writes_a_server_path(
     assert base64.b64decode(encoded) == b"attachment-data"
 
 
+def test_oversized_attachment_is_rejected_before_content_is_loaded(
+    monkeypatch, load_mcp_server
+):
+    server = load_mcp_server()
+
+    class OversizedAttachment:
+        size = 10 * 1024 * 1024 + 1
+
+        @property
+        def content(self):
+            raise AssertionError("oversized content must not be loaded")
+
+    class OversizedAttachmentClient(FakeAdminClient):
+        def get_delegated_attachment(self, mailbox, email_id, attachment_id):
+            return OversizedAttachment()
+
+    monkeypatch.setattr(
+        server, "_admin_client", lambda ctx: OversizedAttachmentClient()
+    )
+
+    result = server.proxy_get_attachment(
+        "user1@example.com", "item-1", "attachment-1"
+    )
+
+    assert result.structured_content["error"]["code"] == "INVALID_ARGUMENT"
+
+
 def test_admin_write_tools_always_report_fixed_sender(monkeypatch, load_mcp_server):
     server = load_mcp_server()
     client = FakeAdminClient()
@@ -440,6 +494,28 @@ def test_all_management_tools_hide_context_from_the_model(load_mcp_server):
     server = load_mcp_server()
     for function_name, _ in MANAGEMENT_CALLS:
         assert getattr(server, function_name).__tool_options__["exclude_args"] == ["ctx"]
+
+
+def test_all_management_tools_annotate_context_for_fastmcp_injection(load_mcp_server):
+    import inspect
+
+    server = load_mcp_server()
+    for function_name, _ in MANAGEMENT_CALLS:
+        context_parameter = inspect.signature(
+            getattr(server, function_name)
+        ).parameters["ctx"]
+        assert context_parameter.annotation is server.Context
+
+
+def test_all_management_tool_business_arguments_have_schema_types(load_mcp_server):
+    import inspect
+
+    server = load_mcp_server()
+    for function_name, _ in MANAGEMENT_CALLS:
+        parameters = inspect.signature(getattr(server, function_name)).parameters
+        for parameter in parameters.values():
+            if parameter.name != "ctx":
+                assert parameter.annotation is not inspect.Parameter.empty
 
 
 def test_unknown_exchange_errors_do_not_log_exception_payload(
