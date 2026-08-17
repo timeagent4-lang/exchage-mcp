@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -179,3 +180,205 @@ def test_personal_draft_and_meeting_do_not_log_request_content(
         "meeting-recipient-sentinel@example.com",
     ):
         assert sentinel not in caplog.text
+
+
+MANAGEMENT_CALLS = [
+    ("proxy_list_emails", {"mailbox": "user1@example.com"}),
+    ("proxy_list_all_emails", {}),
+    (
+        "proxy_search_emails",
+        {"mailbox": "user1@example.com", "query": "needle"},
+    ),
+    ("proxy_search_all_emails", {"query": "needle"}),
+    (
+        "proxy_get_email",
+        {"mailbox": "user1@example.com", "email_id": "item-1"},
+    ),
+    (
+        "proxy_get_attachment",
+        {
+            "mailbox": "user1@example.com",
+            "email_id": "item-1",
+            "attachment_id": "attachment-1",
+        },
+    ),
+    (
+        "proxy_mark_email",
+        {
+            "mailbox": "user1@example.com",
+            "email_id": "item-1",
+            "is_read": True,
+        },
+    ),
+    (
+        "admin_create_draft",
+        {"to_recipients": ["to@example.com"], "subject": "Draft", "body": "Body"},
+    ),
+    (
+        "admin_send_email",
+        {
+            "to_recipients": ["to@example.com"],
+            "subject": "Message",
+            "body": "Body",
+        },
+    ),
+    (
+        "proxy_reply_email",
+        {
+            "source_mailbox": "user1@example.com",
+            "email_id": "item-1",
+            "body": "Answer",
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize("function_name,kwargs", MANAGEMENT_CALLS)
+def test_every_management_tool_rejects_before_ews(
+    monkeypatch, load_mcp_server, function_name, kwargs
+):
+    server = load_mcp_server()
+    set_admin_identity(monkeypatch)
+    monkeypatch.setattr(
+        server,
+        "initialize_admin_outlook_client",
+        lambda: pytest.fail("EWS client must not initialize"),
+    )
+
+    result = getattr(server, function_name)(
+        ctx=FakeContext(
+            {"x-lanid": "DOMAIN\\Other", "x-email": "other@example.com"}
+        ),
+        **kwargs,
+    )
+
+    assert result.structured_content["error"]["code"] == "FORBIDDEN"
+
+
+class FakeAdminClient:
+    def __init__(self):
+        self.config = SimpleNamespace(
+            email="admin@example.com",
+            delegated_mailboxes=("user1@example.com", "user2@example.com"),
+        )
+        self.marked = []
+        self.sent = []
+        self.email1 = SimpleNamespace(
+            id="item-1",
+            subject="First",
+            sender=SimpleNamespace(email_address="sender@example.com"),
+            datetime_received=datetime(2026, 8, 17, 10, tzinfo=timezone.utc),
+            is_read=False,
+            attachments=[],
+            body="Full body",
+        )
+        self.email2 = SimpleNamespace(
+            id="item-2",
+            subject="Second",
+            sender=SimpleNamespace(email_address="sender2@example.com"),
+            datetime_received=datetime(2026, 8, 17, 11, tzinfo=timezone.utc),
+            is_read=True,
+            attachments=[],
+            body="Second body",
+        )
+
+    def list_delegated_emails(self, mailbox, *args):
+        return [self.email1] if mailbox == "user1@example.com" else [self.email2]
+
+    def search_delegated_emails(self, mailbox, query, limit):
+        return self.list_delegated_emails(mailbox)
+
+    def get_delegated_email(self, mailbox, email_id):
+        return self.email1
+
+    def get_delegated_attachment(self, mailbox, email_id, attachment_id):
+        return SimpleNamespace(
+            name="report.txt",
+            content_type="text/plain",
+            content=b"attachment-data",
+        )
+
+    def mark_delegated_email(self, mailbox, email_id, is_read):
+        self.marked.append((mailbox, email_id, is_read))
+        return True
+
+    def create_admin_draft(self, *args):
+        return SimpleNamespace(id="draft-1")
+
+    def send_admin_email(self, *args):
+        self.sent.append(args)
+        return True
+
+    def reply_from_admin(self, source_mailbox, email_id, body, use_html=False):
+        return {
+            "source_mailbox": source_mailbox,
+            "source_email_id": email_id,
+            "recipient": "sender@example.com",
+            "subject": "Re: First",
+        }
+
+
+def test_proxy_read_tools_return_mailbox_scoped_results(monkeypatch, load_mcp_server):
+    server = load_mcp_server()
+    client = FakeAdminClient()
+    monkeypatch.setattr(server, "_admin_client", lambda ctx: client)
+
+    listed = server.proxy_list_emails("user1@example.com")
+    searched = server.proxy_search_emails("user1@example.com", "First")
+    detail = server.proxy_get_email("user1@example.com", "item-1")
+    marked = server.proxy_mark_email("user1@example.com", "item-1", True)
+
+    assert listed.structured_content["results"][0]["mailbox"] == "user1@example.com"
+    assert searched.structured_content["results"][0]["email_id"] == "item-1"
+    assert detail.structured_content["results"]["body"] == "Full body"
+    assert marked.structured_content["results"]["is_read"] is True
+    assert client.marked == [("user1@example.com", "item-1", True)]
+
+
+def test_aggregate_tools_globally_sort_and_limit(monkeypatch, load_mcp_server):
+    server = load_mcp_server()
+    client = FakeAdminClient()
+    monkeypatch.setattr(server, "_admin_client", lambda ctx: client)
+
+    listed = server.proxy_list_all_emails(limit=1)
+    searched = server.proxy_search_all_emails("subject", limit=1)
+
+    assert listed.structured_content["results"][0]["email_id"] == "item-2"
+    assert searched.structured_content["results"][0]["email_id"] == "item-2"
+
+
+def test_attachment_is_base64_and_never_writes_a_server_path(
+    monkeypatch, load_mcp_server
+):
+    import base64
+
+    server = load_mcp_server()
+    monkeypatch.setattr(server, "_admin_client", lambda ctx: FakeAdminClient())
+
+    result = server.proxy_get_attachment(
+        "user1@example.com", "item-1", "attachment-1"
+    )
+
+    encoded = result.structured_content["results"]["content_base64"]
+    assert base64.b64decode(encoded) == b"attachment-data"
+
+
+def test_admin_write_tools_always_report_fixed_sender(monkeypatch, load_mcp_server):
+    server = load_mcp_server()
+    client = FakeAdminClient()
+    monkeypatch.setattr(server, "_admin_client", lambda ctx: client)
+
+    draft = server.admin_create_draft(["to@example.com"], "Draft", "Body")
+    sent = server.admin_send_email(["to@example.com"], "Message", "Body")
+    reply = server.proxy_reply_email("user1@example.com", "item-1", "Answer")
+
+    assert draft.structured_content["results"]["from_mailbox"] == "admin@example.com"
+    assert sent.structured_content["results"]["from_mailbox"] == "admin@example.com"
+    assert reply.structured_content["results"]["send_mode"] == "new_message"
+    assert reply.structured_content["results"]["from_mailbox"] == "admin@example.com"
+
+
+def test_all_management_tools_hide_context_from_the_model(load_mcp_server):
+    server = load_mcp_server()
+    for function_name, _ in MANAGEMENT_CALLS:
+        assert getattr(server, function_name).__tool_options__["exclude_args"] == ["ctx"]

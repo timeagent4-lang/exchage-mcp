@@ -1,3 +1,4 @@
+import base64
 import os
 from dotenv import load_dotenv
 load_dotenv()
@@ -15,7 +16,11 @@ from fastmcp.prompts.prompt import TextContent
 from dateutil import parser
 
 from config import OutlookConfig
-from outlook_client import OutlookClient
+from outlook_client import (
+    AttachmentNotFoundError,
+    MailboxNotAllowedError,
+    OutlookClient,
+)
 from datetime import datetime,timedelta
 from bs4 import BeautifulSoup
 
@@ -558,6 +563,300 @@ def mark_email_unread(email_id: str) -> Dict[str, Any]:
         logger.error(f"标记邮件为未读失败: {str(e)}")
         raise Exception(f"标记邮件为未读失败: {str(e)}")
 
+
+
+def _admin_success(operation, results):
+    return ToolResult(
+        content=f"{operation} 执行成功",
+        structured_content={"results": results},
+    )
+
+
+def _admin_failure(operation, error):
+    if isinstance(error, PermissionError):
+        code, message = "FORBIDDEN", "仅管理员账户可以调用此工具"
+    elif isinstance(error, MailboxNotAllowedError):
+        code, message = "MAILBOX_NOT_ALLOWED", "目标邮箱不在代理白名单中"
+    elif isinstance(error, AttachmentNotFoundError):
+        code, message = "ATTACHMENT_NOT_FOUND", "目标附件不存在"
+    elif isinstance(error, ValueError):
+        code = (
+            "ADMIN_CONFIG_ERROR"
+            if "管理员" in str(error) or "OUTLOOK_" in str(error)
+            else "INVALID_ARGUMENT"
+        )
+        message = str(error)
+    else:
+        logger.exception("管理员邮件工具执行失败: operation=%s", operation)
+        code, message = "EXCHANGE_ERROR", "Exchange 邮件操作失败"
+    return ToolResult(
+        content=f"{operation} 执行失败",
+        structured_content={"results": None, "error": {"code": code, "message": message}},
+    )
+
+
+def _proxy_email(mailbox, email, include_body=False):
+    sender = getattr(email, "sender", None)
+    result = {
+        "mailbox": mailbox.strip().lower(),
+        "email_id": email.id,
+        "subject": email.subject or "",
+        "sender": getattr(sender, "email_address", None),
+        "datetime_received": (
+            email.datetime_received.isoformat() if email.datetime_received else None
+        ),
+        "is_read": bool(getattr(email, "is_read", False)),
+        "has_attachments": bool(getattr(email, "attachments", [])),
+    }
+    if include_body:
+        result["body"] = str(getattr(email, "body", ""))
+    return result
+
+
+def _validated_limit(limit):
+    if not 1 <= limit <= 100:
+        raise ValueError("limit 必须在 1 到 100 之间")
+    return limit
+
+
+def _optional_date(value):
+    return parser.parse(value) if value else None
+
+
+def _recipient_values(values, required=False):
+    result = [value.strip() for value in (values or []) if value and value.strip()]
+    if required and not result:
+        raise ValueError("至少需要一个收件人")
+    return result
+
+
+def _received_timestamp(email):
+    received = getattr(email, "datetime_received", None)
+    return received.timestamp() if received else float("-inf")
+
+
+@mcp.tool(name="proxy_list_emails", exclude_args=['ctx'])
+def proxy_list_emails(
+    mailbox, limit=20, unread_only=False, start_date=None, end_date=None, ctx=None
+):
+    try:
+        client = _admin_client(ctx)
+        _validated_limit(limit)
+        emails = client.list_delegated_emails(
+            mailbox,
+            limit,
+            unread_only,
+            _optional_date(start_date),
+            _optional_date(end_date),
+        )
+        return _admin_success(
+            "proxy_list_emails",
+            [_proxy_email(mailbox, email) for email in emails],
+        )
+    except Exception as error:
+        return _admin_failure("proxy_list_emails", error)
+
+
+@mcp.tool(name="proxy_list_all_emails", exclude_args=['ctx'])
+def proxy_list_all_emails(
+    limit=20, unread_only=False, start_date=None, end_date=None, ctx=None
+):
+    try:
+        client = _admin_client(ctx)
+        _validated_limit(limit)
+        candidates = []
+        for mailbox in client.config.delegated_mailboxes:
+            for email in client.list_delegated_emails(
+                mailbox,
+                limit,
+                unread_only,
+                _optional_date(start_date),
+                _optional_date(end_date),
+            ):
+                candidates.append((mailbox, email))
+        candidates.sort(key=lambda value: _received_timestamp(value[1]), reverse=True)
+        return _admin_success(
+            "proxy_list_all_emails",
+            [_proxy_email(mailbox, email) for mailbox, email in candidates[:limit]],
+        )
+    except Exception as error:
+        return _admin_failure("proxy_list_all_emails", error)
+
+
+@mcp.tool(name="proxy_search_emails", exclude_args=['ctx'])
+def proxy_search_emails(mailbox, query, limit=10, ctx=None):
+    try:
+        client = _admin_client(ctx)
+        _validated_limit(limit)
+        if not query.strip():
+            raise ValueError("query 不能为空")
+        emails = client.search_delegated_emails(mailbox, query, limit)
+        return _admin_success(
+            "proxy_search_emails",
+            [_proxy_email(mailbox, email) for email in emails],
+        )
+    except Exception as error:
+        return _admin_failure("proxy_search_emails", error)
+
+
+@mcp.tool(name="proxy_search_all_emails", exclude_args=['ctx'])
+def proxy_search_all_emails(query, limit=20, ctx=None):
+    try:
+        client = _admin_client(ctx)
+        _validated_limit(limit)
+        if not query.strip():
+            raise ValueError("query 不能为空")
+        candidates = []
+        for mailbox in client.config.delegated_mailboxes:
+            for email in client.search_delegated_emails(mailbox, query, limit):
+                candidates.append((mailbox, email))
+        candidates.sort(key=lambda value: _received_timestamp(value[1]), reverse=True)
+        return _admin_success(
+            "proxy_search_all_emails",
+            [_proxy_email(mailbox, email) for mailbox, email in candidates[:limit]],
+        )
+    except Exception as error:
+        return _admin_failure("proxy_search_all_emails", error)
+
+
+@mcp.tool(name="proxy_get_email", exclude_args=['ctx'])
+def proxy_get_email(mailbox, email_id, ctx=None):
+    try:
+        client = _admin_client(ctx)
+        email = client.get_delegated_email(mailbox, email_id)
+        return _admin_success(
+            "proxy_get_email", _proxy_email(mailbox, email, include_body=True)
+        )
+    except Exception as error:
+        return _admin_failure("proxy_get_email", error)
+
+
+@mcp.tool(name="proxy_get_attachment", exclude_args=['ctx'])
+def proxy_get_attachment(mailbox, email_id, attachment_id, ctx=None):
+    try:
+        client = _admin_client(ctx)
+        attachment = client.get_delegated_attachment(mailbox, email_id, attachment_id)
+        content = bytes(getattr(attachment, "content", b""))
+        if len(content) > 10 * 1024 * 1024:
+            raise ValueError("附件超过 10 MiB 限制")
+        return _admin_success(
+            "proxy_get_attachment",
+            {
+                "mailbox": mailbox.strip().lower(),
+                "email_id": email_id,
+                "attachment_id": attachment_id,
+                "name": getattr(attachment, "name", None),
+                "content_type": getattr(attachment, "content_type", None),
+                "content_base64": base64.b64encode(content).decode("ascii"),
+            },
+        )
+    except Exception as error:
+        return _admin_failure("proxy_get_attachment", error)
+
+
+@mcp.tool(name="proxy_mark_email", exclude_args=['ctx'])
+def proxy_mark_email(mailbox, email_id, is_read, ctx=None):
+    try:
+        client = _admin_client(ctx)
+        client.mark_delegated_email(mailbox, email_id, is_read)
+        return _admin_success(
+            "proxy_mark_email",
+            {
+                "mailbox": mailbox.strip().lower(),
+                "email_id": email_id,
+                "is_read": is_read,
+            },
+        )
+    except Exception as error:
+        return _admin_failure("proxy_mark_email", error)
+
+
+@mcp.tool(name="admin_create_draft", exclude_args=['ctx'])
+def admin_create_draft(
+    to_recipients,
+    subject,
+    body,
+    cc_recipients=None,
+    bcc_recipients=None,
+    use_html=False,
+    ctx=None,
+):
+    try:
+        client = _admin_client(ctx)
+        recipients = _recipient_values(to_recipients, required=True)
+        draft = client.create_admin_draft(
+            recipients,
+            subject,
+            body,
+            _recipient_values(cc_recipients),
+            _recipient_values(bcc_recipients),
+            use_html,
+        )
+        return _admin_success(
+            "admin_create_draft",
+            {
+                "from_mailbox": client.config.email,
+                "draft_id": getattr(draft, "id", None),
+                "subject": subject,
+            },
+        )
+    except Exception as error:
+        return _admin_failure("admin_create_draft", error)
+
+
+@mcp.tool(name="admin_send_email", exclude_args=['ctx'])
+def admin_send_email(
+    to_recipients,
+    subject,
+    body,
+    cc_recipients=None,
+    bcc_recipients=None,
+    use_html=False,
+    ctx=None,
+):
+    try:
+        client = _admin_client(ctx)
+        recipients = _recipient_values(to_recipients, required=True)
+        client.send_admin_email(
+            recipients,
+            subject,
+            body,
+            _recipient_values(cc_recipients),
+            _recipient_values(bcc_recipients),
+            use_html,
+        )
+        return _admin_success(
+            "admin_send_email",
+            {
+                "from_mailbox": client.config.email,
+                "to_recipients": recipients,
+                "subject": subject,
+            },
+        )
+    except Exception as error:
+        return _admin_failure("admin_send_email", error)
+
+
+@mcp.tool(name="proxy_reply_email", exclude_args=['ctx'])
+def proxy_reply_email(source_mailbox, email_id, body, use_html=False, ctx=None):
+    try:
+        client = _admin_client(ctx)
+        result = client.reply_from_admin(
+            source_mailbox, email_id, body, use_html=use_html
+        )
+        return _admin_success(
+            "proxy_reply_email",
+            {
+                "send_mode": "new_message",
+                "source_mailbox": result["source_mailbox"],
+                "source_email_id": result["source_email_id"],
+                "from_mailbox": client.config.email,
+                "to_recipients": [result["recipient"]],
+                "subject": result["subject"],
+            },
+        )
+    except Exception as error:
+        return _admin_failure("proxy_reply_email", error)
 
 
 def initialize_outlook_client(headers:Dict=None):
