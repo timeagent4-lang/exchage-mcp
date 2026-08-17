@@ -382,3 +382,27 @@ def test_all_management_tools_hide_context_from_the_model(load_mcp_server):
     server = load_mcp_server()
     for function_name, _ in MANAGEMENT_CALLS:
         assert getattr(server, function_name).__tool_options__["exclude_args"] == ["ctx"]
+
+
+def test_unknown_exchange_errors_do_not_log_exception_payload(
+    monkeypatch, caplog, load_mcp_server
+):
+    server = load_mcp_server()
+    sentinels = (
+        "SOAP_BODY_SECRET_SENTINEL",
+        "CREDENTIAL_SECRET_SENTINEL",
+        "AUTHORIZATION_HEADER_SECRET_SENTINEL",
+    )
+
+    class FailingAdminClient(FakeAdminClient):
+        def list_delegated_emails(self, mailbox, *args):
+            raise RuntimeError(" | ".join(sentinels))
+
+    monkeypatch.setattr(server, "_admin_client", lambda ctx: FailingAdminClient())
+    caplog.set_level(logging.ERROR, logger=server.__name__)
+
+    result = server.proxy_list_emails("user1@example.com")
+
+    assert result.structured_content["error"]["code"] == "EXCHANGE_ERROR"
+    for sentinel in sentinels:
+        assert sentinel not in caplog.text

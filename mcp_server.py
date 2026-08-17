@@ -587,7 +587,11 @@ def _admin_failure(operation, error):
         )
         message = str(error)
     else:
-        logger.exception("管理员邮件工具执行失败: operation=%s", operation)
+        logger.error(
+            "管理员邮件工具执行失败: operation=%s error_type=%s",
+            operation,
+            error.__class__.__name__,
+        )
         code, message = "EXCHANGE_ERROR", "Exchange 邮件操作失败"
     return ToolResult(
         content=f"{operation} 执行失败",
