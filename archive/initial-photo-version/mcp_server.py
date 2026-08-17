@@ -1,0 +1,566 @@
+import os
+from dotenv import load_dotenv
+load_dotenv()
+
+import logging
+from typing import List, Dict, Any, Optional
+
+import traceback
+from fastmcp import FastMCP
+from fastmcp import Context
+from fastmcp.server.dependencies import get_http_request
+from fastmcp.tools.tool import ToolResult
+from fastmcp.prompts.prompt import TextContent
+from dateutil import parser
+
+from config import OutlookConfig
+from outlook_client import OutlookClient
+from datetime import datetime,timedelta
+from bs4 import BeautifulSoup
+
+from llm.utils import call_llm,remove_blank_lines
+from utils.rsa import decrypt_message_1
+from zoneinfo import ZoneInfo
+from llm.prompts import EMAIL_SUMMARY,EMAIL_TODO,EMAIL_YESTERDAY
+
+from utils.mysql import MySQLOperations
+# 设置日志
+logging.basicConfig(
+    level=logging.INFO,  # 日志级别
+    format='%(asctime)s [%(levelname)s] %(filename)s:%(lineno)d - %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S'  # 时间格式
+)
+
+logger = logging.getLogger(__name__)
+
+# 创建FastMCP实例
+mcp = FastMCP("OutlookMailServer")
+
+# 全局变量
+outlook_client = None
+
+@mcp.tool(name="list_emails",exclude_args=['ctx'])
+def list_emails( ctx: Context = None) -> ToolResult:
+    """
+    查看用户的邮箱，从用户邮箱中检索邮件列表
+
+    使用案例：
+    - 查看我的邮件
+    - 查看全部的邮件
+    - 打开我的邮箱
+    - 查看未读邮件
+
+    Args:
+        show_num: 返回的邮件数量上限，默认为10条
+        unread_only: 是否只返回未读邮件，默认为False
+        ctx： MCP上下文对象，包含用户身份验证信息和配置，框架自动传入，不应手动设置。
+    """
+    show_num = 5
+    unread_only = False
+    try:
+        if ctx:
+            request = ctx.get_http_request()
+
+            headers = request.headers
+            logger.info(f"<<list_email>>方法被调用，入参数为： show_num:{show_num},unread_only:{unread_only},\n其中Header的参数为{headers}")
+
+
+        summary = False
+        outlook_client = initialize_outlook_client( headers )
+        tz = ZoneInfo('Asia/Shanghai')
+        # 是需要向前推算
+        end_date = datetime.now(tz)
+        start_date = end_date - timedelta(days=7)
+
+
+        emails = outlook_client.get_emails(start_date = start_date,end_date=end_date, limit=show_num, unread_only=unread_only)
+        result = []
+        for email in emails:
+
+            plain_text = email.text_body[:5000]
+            result.append({
+                # "id": email.id,
+                "subject": email.subject,
+                "sender": email.sender.email_address ,
+                "datetime_received": (email.datetime_received+timedelta(hours=8)).strftime('%Y-%m-%d %H:%M')
+                        if email.datetime_received else None,
+
+                "body":call_llm(plain_text,EMAIL_SUMMARY ) if summary else plain_text,
+                "is_read": email.is_read,
+                # "importance":email.importance,
+                # "has_attachments": hasattr(email, 'attachments') and len(email.attachments) > 0
+            })
+        return ToolResult(content = "list_emails 执行成功",
+                          structured_content={"results": result} )
+    except Exception as e:
+        logger.error(f"获取邮件列表失败: {str(e)} \n {traceback.format_exc()}")
+        return ToolResult(content = "list_emails 执行失败",
+                          structured_content={"results": None})
+
+# @mcp.tool(name="todo_emails",description="列出待办事项和重要事项")
+@mcp.tool(name="todo_emails", exclude_args=['ctx'])
+def todo_emails(ctx: Context = None) -> ToolResult:
+    """
+    列出待办事项和重要事项
+
+    使用案例：
+    - 查看我的代办事项
+    - 查看待办
+    - 我关注的邮件
+
+    Args:
+        ctx： MCP上下文对象，包含用户身份验证信息和配置，框架自动传入，不应手动设置。
+    """
+    try:
+        headers = {}
+        if ctx:
+            request = ctx.get_http_request()
+            headers = request.headers
+            logger.info(f"<<todo_emails>>方法被调用,\n其中Header的参数为{headers}")
+
+        outlook_client = initialize_outlook_client( headers )
+        x_lanid = headers['x-lanid']
+        x_email = headers['x-email'].lower()
+
+        global EMAIL_TODO
+        with MySQLOperations() as con:
+            result = con.select_by_id(x_lanid)
+            # 关注人的列表
+            follows = [i['contact_email'] for i in result]
+            follows_str = ';'.join(follows)
+
+            EMAIL_TODO = EMAIL_TODO.format(follow = follows_str)
+        limit = 20
+
+        tz = ZoneInfo('Asia/Shanghai')
+        end_date = datetime.now(tz=tz)
+        start_date = end_date - timedelta(days= 14)
+
+
+        logger.info(f"开始查询邮件， start_date:{start_date},end_date:{end_date}")
+        emails = outlook_client.get_emails(start_date = start_date,end_date=end_date, limit=limit)
+        result = "序号|邮件主题|邮件正文|发件人|发件人邮箱|重要标识|待办邮件标识\n"
+        idx = 0
+        for email in emails:
+            # 有些邮件没有发件人，给过滤掉
+            if not email.to_recipients:
+                continue
+
+            to_recipients = [i.email_address.lower() for i in email.to_recipients]
+            if not x_email in to_recipients:
+                continue
+            # 普通邮件的长度是有限的,
+            plain_text = email.text_body[:5000]
+            # 处理代办事项(小红旗)
+            if hasattr(email, 'flag_status') and email.flag_status == 2:
+                flag = "是"
+            else:
+                flag = '否'
+            result += f"{idx}|{email.subject}|{plain_text}|{email.sender.name}|{email.sender.email_address}|{email.importance}|{flag}\n"
+            idx += 1
+
+        logger.info(f"总共处理了{idx}封邮件,开始大模型提取待办事项....")
+        result = remove_blank_lines(result)
+
+        summary = call_llm(result, EMAIL_TODO)
+        logger.info("√待办事项提取完成....")
+        return ToolResult(content = "todo_emails 执行成功",
+                          structured_content={"results": summary})
+    except Exception as e:
+        logger.error(f"获取邮件待办事项功能失败: {str(e)}\n {traceback.format_exc()}")
+        return ToolResult(content = "todo_emails 执行失败",
+                          structured_content={"results": ""})
+
+
+# @mcp.tool(name="summary_yesterday",description="查看昨日的邮件，并对昨日的邮件进行总结",enabled=False)
+@mcp.tool(name="summary_yesterday", exclude_args=['ctx'])
+def summary_yesterday(unread_only: bool = False, ctx: Context = None)-> ToolResult:
+    """
+
+    查看昨日的邮件，并对昨日的邮件进行总结
+
+    使用案例：
+    - 查看昨天的邮件
+    - 昨天的邮件
+    - 查看昨天的未读邮件
+
+    Args:
+        unread_only: 是否只返回未读邮件，默认为False
+        ctx： MCP上下文对象，包含用户身份验证信息和配置，框架自动传入，不应手动设置。
+    """
+    try:
+        headers = {}
+        if ctx:
+            request = ctx.get_http_request()
+            headers = request.headers
+            logger.info(f"<<summary_yesterday>>方法被调用， Header的参数为{headers}")
+
+        outlook_client = initialize_outlook_client( headers )
+
+        tz = ZoneInfo('Asia/Shanghai')
+        end_date = datetime.now(tz=tz)
+        start_date = end_date - timedelta(days= 1)
+
+        emails = outlook_client.get_emails(start_date = start_date,end_date=end_date, unread_only=unread_only)
+        result = "序号|邮件主题|邮件正文|发件人\n"
+        idx = 0
+        for email in emails:
+
+            # 普通邮件的长度是有限的,
+            plain_text = email.text_body[:5000]
+            result += f"{idx}|{email.subject}|{plain_text}|{email.sender.name}\n"
+            idx += 1
+
+
+        logger.info(f"总共处理了{idx}封邮件,开始利用大模型快速浏览昨日邮件....")
+        result = remove_blank_lines(result)
+        summary = call_llm(result, EMAIL_YESTERDAY)
+        logger.info("处理完成...")
+        return ToolResult(content = "summary_yesterday 执行成功",
+                          structured_content={"results": summary})
+    except Exception as e:
+        logger.error(f"查看昨日邮件summary_yesterday功能失败: {str(e)}")
+        return ToolResult(content = "summary_yesterday 执行失败",
+                          structured_content={"results": ""})
+
+
+
+# @mcp.tool(name="search_mail",description="搜索邮件、查询收件箱中的邮件")
+@mcp.tool(name="search_mail",exclude_args=['ctx'])
+def search_mail(query,
+                limit: int = 10,
+                ctx: Context = None) -> ToolResult:
+    """
+    搜索邮件
+
+    使用案例：
+    - 搜索关于讲座的邮件
+
+    Args:
+        query: 查询的内容
+        limit: 返回的邮件数量限制
+
+        ctx： MCP上下文对象，包含用户身份验证信息和配置，框架自动传入，不应手动设置。
+    """
+    try:
+        if ctx:
+            request = ctx.get_http_request()
+
+            headers = request.headers
+            logger.info(f"<<search_mail>>方法被调用，入参数为query： {query}， limit:{limit}")
+        outlook_client = initialize_outlook_client( headers )
+        emails = outlook_client.search( query )
+
+        result = []
+        for email in emails:
+
+            plain_text = email.text_body
+            result.append({
+                # "id": email.id,
+                "subject": email.subject,
+                "sender": email.sender.email_address ,
+                "datetime_received": (email.datetime_received+timedelta(hours=8)).strftime('%Y-%m-%d %H:%M')
+                    if email.datetime_received else None,
+                "body": plain_text,
+                # "is_read": email.is_read,
+                # "importance":email.importance,
+                # "has_attachments": hasattr(email, 'attachments') and len(email.attachments) > 0
+            })
+        logger.info(f"检索到{len(result)}条关于{query}的邮件信息")
+        return ToolResult(content = "search_mail 执行成功",
+                          structured_content={"results": result})
+    except Exception as e:
+        logger.error(f"搜索邮件列表失败: {str(e)}")
+        return ToolResult(content = "search_mail 执行失败",
+                          structured_content={"results": []})
+
+
+# @mcp.tool(name="create_draft",description="编写邮件保存到草稿箱中",enabled=True)
+@mcp.tool(name="create_mail_draft", exclude_args=['ctx'])
+def create_mail_draft( subject, body, to_emails = '', ctx: Context = None) -> ToolResult:
+    """
+    编写邮件保存到草稿箱中
+
+    Args:
+        subject:邮件的主题
+        body: 邮件的内容
+        to_emails:收件人的邮箱地址，如果收件人为多个使用";"分隔，如： chenjk2@hkbea.com;rongjz@hkbea.com;motxm@hkbea.com
+    """
+    try:
+        if ctx:
+            request = ctx.get_http_request()
+
+            headers = request.headers
+            logger.info(f"<<create_mail_draft>>方法被调用，入参数为： subject:{subject}\n,body:{body}\n,to_emails:{to_emails}")
+        outlook_client = initialize_outlook_client( headers )
+
+        to_emails = to_emails.split(';')
+        outlook_client.create_mail_draft(subject, body, to_emails)
+        return ToolResult(content = "create_mail_draft 执行成功")
+    except Exception as e:
+        logger.error(f"创建邮件草稿失败: {str(e)}")
+        return ToolResult(content = "create_mail_draft 执行失败")
+
+@mcp.tool(name="create_meeting", exclude_args=['ctx'])
+def create_meeting( subject, body, to_emails = '',start_date=None,end_date=None, ctx: Context = None) -> ToolResult:
+    """
+    创建会议邀约
+
+    Args:
+        subject:会议的主题
+        body: 会议的内容
+        to_emails:收件人（参会人）的邮箱地址，如果收件人为多个使用";"分隔，如： chenjk2@hkbea.com;rongjz@hkbea.com;motxm@hkbea.com
+        start_date:会议的开始时间，格式为2025-10-25 14:30
+        end_date:会议的结束时间，格式为2025-10-25 14:30
+    """
+    try:
+        if ctx:
+            request = ctx.get_http_request()
+
+            headers = request.headers
+            logger.info(f"<<create_meeting>>方法被调用，入参数为： subject:{subject}\n,body:{body}\n,to_emails:{to_emails}\n,start_date:{start_date}\n,end_date:{end_date}")
+
+        outlook_client = initialize_outlook_client( headers )
+        tz = ZoneInfo('Asia/Shanghai')
+        x_email = headers['x-email']
+        try:
+            # 处理开始时间
+            if not start_date:
+                start_date = datetime.now(tz)
+            else:
+                start_date = parser.parse(start_date).replace(tzinfo = tz)
+            # 处理结束时间
+            if not end_date:
+                end_date = start_date + timedelta(hours=1)
+            else:
+                end_date = parser.parse(end_date).replace(tzinfo = tz)
+        except:
+            start_date = datetime.now(tz)
+            end_date= start_date + timedelta(hours= 1)
+        logger.info(f"校正后的时间为： start_date:{start_date}\n,end_date:{end_date}")
+        # 收件人加入了 本人，确保邮件能够发送出去
+        to_emails = to_emails.split(';')
+        to_emails = [ x_email ] + to_emails
+        outlook_client.create_meeting_draft(subject, body, to_emails, start_date, end_date)
+        return ToolResult(content = "create_meeting 执行成功")
+    except Exception as e:
+        logger.error(f"create_meeting 执行失败: {str(e)}")
+        return ToolResult(content = "create_meeting 执行失败")
+
+# @mcp.tool(name="list_meetings",description="列出日程中的会议",enabled=True)
+@mcp.tool(name="list_meetings", exclude_args=['ctx'])
+def list_meetings(#start_date: datetime = None,
+                  # end_date: datetime = None,
+                  num_days: int = 10,
+                  ctx: Context = None) -> ToolResult:
+    """
+    列出日程中的会议
+
+    使用案例：
+    - 查看我的会议日程
+    - 查看会议
+
+    Args:
+        num_days: 需要查询的天数
+    """
+    try:
+
+        if ctx:
+            request = ctx.get_http_request()
+
+            headers = request.headers
+            logger.info(f"<<list_meetings>>方法被调用，入参数为： num_days:{num_days}")
+
+        outlook_client = initialize_outlook_client( headers )
+
+        # 设置默认时间范围
+        tz = ZoneInfo('Asia/Shanghai')
+        start_date = datetime.now(tz=tz)
+        end_date = start_date + timedelta(days= num_days)
+
+        #限制返回的数量，可以删除
+        limit = 10
+        # 查询会议
+        meetings = outlook_client.get_meeting(start_date, end_date, limit)
+
+        result = []
+        for meeting in meetings:
+            # 获取参会者邮箱列表
+            attendees = [] # 限制输出的长度 <=10
+            if hasattr(meeting, 'required_attendees') and meeting.required_attendees:
+                attendees.extend([attendee.mailbox.email_address
+                                  for attendee in meeting.required_attendees])
+            soup = BeautifulSoup(meeting.body, "html.parser")
+            plain_text = soup.get_text(strip=True, separator=' ')
+
+            if len(attendees) >=10:
+                attendees = attendees[:10] + ['...']
+            result.append({
+                # "id": meeting.id,
+                "subject": meeting.subject,
+                "start": (meeting.start+ timedelta(hours=8)).strftime('%Y-%m-%d %H:%M') if meeting.start else None,
+                "end":  (meeting.end + timedelta(hours=8)).strftime('%Y-%m-%d %H:%M') if meeting.end  else None,
+                "location": meeting.location,
+                "organizer": meeting.organizer.email_address if meeting.organizer else None,
+                "body":plain_text[:2000],
+                "attendees": attendees,
+                # "is_cancelled": getattr(meeting, 'is_cancelled', False)
+            })
+
+        return ToolResult(content = "list_meetings 执行成功",
+                          structured_content={"results": result})
+
+    except Exception as e:
+        logger.error(f"获取会议列表失败: {str(e)}")
+        return ToolResult(content = "list_meetings 执行失败",
+                          structured_content={"results": []})
+
+# @mcp.tool(name="get_email_details",description="获取特定邮件的详细信息",enabled=False)
+def get_email_details(email_id: str, mark_read: bool = True) -> Dict[str, Any]:
+    """
+    获取特定邮件的详细信息
+
+    Args:
+        email_id: 邮件的唯一标识符
+        mark_read: 是否在查看后标记为已读
+    """
+    try:
+        email = outlook_client.get_email_by_id(email_id)
+        if not email:
+            raise Exception("邮件未找到")
+
+        # 获取邮件正文
+        body = ""
+        if hasattr(email, 'text_body') and email.text_body:
+            body = email.text_body
+        elif hasattr(email, 'body') and email.body:
+            body = email.body
+
+        # 标记为已读
+        if mark_read and not email.is_read:
+            outlook_client.mark_as_read(email)
+
+        return {
+            "id": email.id,
+            "subject": email.subject,
+            "sender": email.sender.email_address if email.sender else "Unknown",
+            "recipients": [r.email_address for r in email.to_recipients] if hasattr(email, 'to_recipients') else [],
+            "datetime_received": email.datetime_received.isoformat() if email.datetime_received else None,
+            "body": body,
+            "is_read": email.is_read,
+            "importance":email.importance,
+            "has_attachments": hasattr(email, 'attachments') and len(email.attachments) > 0
+        }
+    except Exception as e:
+        logger.error(f"获取邮件详情失败: {str(e)}")
+        raise Exception(f"获取邮件详情失败: {str(e)}")
+
+# @mcp.tool(name="reply_to_email",description="回复邮件",enabled=False)
+def reply_to_email(email_id: str, body: str, use_html: bool = False) -> Dict[str, Any]:
+    """
+    回复邮件
+
+    Args:
+        email_id: 要回复的邮件ID
+        body: 回复内容
+        use_html: 是否使用HTML格式
+    """
+    try:
+        email = outlook_client.get_email_by_id(email_id)
+        if not email:
+            raise Exception("邮件未找到")
+
+        success = outlook_client.reply_to_email(email, body, use_html)
+        if success:
+            return {
+                "status": "success",
+                "message": "回复已发送",
+                "original_subject": email.subject,
+                "recipient": email.sender.email_address if email.sender else "Unknown"
+            }
+        else:
+            raise Exception("回复发送失败")
+    except Exception as e:
+        logger.error(f"回复邮件失败: {str(e)}")
+        raise Exception(f"回复邮件失败: {str(e)}")
+
+# @mcp.tool()
+def mark_email_read(email_id: str) -> Dict[str, Any]:
+    """
+    标记邮件为已读
+
+    Args:
+        email_id: 要标记的邮件ID
+    """
+    try:
+        email = outlook_client.get_email_by_id(email_id)
+        if not email:
+            raise Exception("邮件未找到")
+
+        success = outlook_client.mark_as_read(email)
+        if success:
+            return {"status": "success", "message": "邮件已标记为已读"}
+        else:
+            raise Exception("标记邮件为已读失败")
+    except Exception as e:
+        logger.error(f"标记邮件为已读失败: {str(e)}")
+        raise Exception(f"标记邮件为已读失败: {str(e)}")
+
+# @mcp.tool()
+def mark_email_unread(email_id: str) -> Dict[str, Any]:
+    """
+    标记邮件为未读
+
+    Args:
+        email_id: 要标记的邮件ID
+    """
+    try:
+        email = outlook_client.get_email_by_id(email_id)
+        if not email:
+            raise Exception("邮件未找到")
+
+        success = outlook_client.mark_as_unread(email)
+        if success:
+            return {"status": "success", "message": "邮件已标记为未读"}
+        else:
+            raise Exception("标记邮件为未读失败")
+    except Exception as e:
+        logger.error(f"标记邮件为未读失败: {str(e)}")
+        raise Exception(f"标记邮件为未读失败: {str(e)}")
+
+
+
+def initialize_outlook_client(headers:Dict=None):
+    """初始化Outlook客户端"""
+    outlook_client = None
+    try:
+        if headers and 'x-lanid' in headers:
+
+            lanid = headers['x-lanid']
+
+            email = headers['x-email']
+            encrypt_key = headers['x-encrypted-password']
+
+            logger.info(f"入参:lanid:{lanid} \n email:{email}\n encrypt_key:{encrypt_key}")
+            pwd = decrypt_message_1( encrypt_key )
+            config = OutlookConfig(lanid, email, pwd)
+        else:
+            logger.error("请通过header传输用户信息： x-lanid,x-email..")
+            raise Exception("请通过header传输用户信息： x-lanid,x-email..")
+
+        outlook_client = OutlookClient(config)
+
+        logger.info("Outlook客户端初始化成功")
+        return outlook_client
+
+    except Exception as e:
+        logger.error(f"Outlook客户端初始化失败: {str(e)}")
+        raise
+
+if __name__ == "__main__":
+
+    for key, value in os.environ.items():
+        print(f"{key} = {value}")
+
+    # 运行MCP服务器
+    mcp.run(transport='sse', host='0.0.0.0',port=7701)
