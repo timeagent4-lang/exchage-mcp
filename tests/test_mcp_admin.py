@@ -268,14 +268,10 @@ MANAGEMENT_CALLS = [
             "attachment_id": "attachment-1",
         },
     ),
-    (
-        "proxy_mark_email",
-        {
-            "mailbox": "user1@example.com",
-            "email_id": "item-1",
-            "is_read": True,
-        },
-    ),
+    ("proxy_todo_emails", {"mailbox": "user1@example.com"}),
+    ("proxy_summary_yesterday", {"mailbox": "user1@example.com"}),
+    ("proxy_list_meetings", {"mailbox": "user1@example.com"}),
+    ("proxy_list_all_meetings", {}),
     (
         "admin_create_draft",
         {"to_recipients": ["to@example.com"], "subject": "Draft", "body": "Body"},
@@ -286,14 +282,6 @@ MANAGEMENT_CALLS = [
             "to_recipients": ["to@example.com"],
             "subject": "Message",
             "body": "Body",
-        },
-    ),
-    (
-        "proxy_reply_email",
-        {
-            "source_mailbox": "user1@example.com",
-            "email_id": "item-1",
-            "body": "Answer",
         },
     ),
 ]
@@ -358,6 +346,26 @@ class FakeAdminClient:
             attachments=[],
             body="Second body",
         )
+        self.meeting1 = SimpleNamespace(
+            id="meeting-1",
+            subject="First meeting",
+            start=datetime(2026, 8, 17, 2, tzinfo=timezone.utc),
+            end=datetime(2026, 8, 17, 3, tzinfo=timezone.utc),
+            location="Room 1",
+            organizer=SimpleNamespace(email_address="owner1@example.com"),
+            body="<p>First body</p>",
+            required_attendees=[],
+        )
+        self.meeting2 = SimpleNamespace(
+            id="meeting-2",
+            subject="Second meeting",
+            start=datetime(2026, 8, 17, 1, tzinfo=timezone.utc),
+            end=datetime(2026, 8, 17, 2, tzinfo=timezone.utc),
+            location="Room 2",
+            organizer=SimpleNamespace(email_address="owner2@example.com"),
+            body="<p>Second body</p>",
+            required_attendees=[],
+        )
 
     def list_delegated_emails(self, mailbox, *args):
         return [self.email1] if mailbox == "user1@example.com" else [self.email2]
@@ -374,6 +382,16 @@ class FakeAdminClient:
             content_type="text/plain",
             content=b"attachment-data",
         )
+
+    def get_delegated_meetings(
+        self, mailbox, start_date, end_date, limit
+    ):
+        values = (
+            [self.meeting1]
+            if mailbox == "user1@example.com"
+            else [self.meeting2]
+        )
+        return values[:limit]
 
     def mark_delegated_email(self, mailbox, email_id, is_read):
         self.marked.append((mailbox, email_id, is_read))
@@ -403,7 +421,6 @@ def test_proxy_read_tools_return_mailbox_scoped_results(monkeypatch, load_mcp_se
     listed = server.proxy_list_emails("user1@example.com")
     searched = server.proxy_search_emails("user1@example.com", "First")
     detail = server.proxy_get_email("user1@example.com", "item-1")
-    marked = server.proxy_mark_email("user1@example.com", "item-1", True)
 
     assert listed.structured_content["results"][0]["mailbox"] == "user1@example.com"
     assert searched.structured_content["results"][0]["email_id"] == "item-1"
@@ -416,8 +433,6 @@ def test_proxy_read_tools_return_mailbox_scoped_results(monkeypatch, load_mcp_se
             "size": 23,
         }
     ]
-    assert marked.structured_content["results"]["is_read"] is True
-    assert client.marked == [("user1@example.com", "item-1", True)]
 
 
 def test_aggregate_tools_globally_sort_and_limit(monkeypatch, load_mcp_server):
@@ -430,6 +445,177 @@ def test_aggregate_tools_globally_sort_and_limit(monkeypatch, load_mcp_server):
 
     assert listed.structured_content["results"][0]["email_id"] == "item-2"
     assert searched.structured_content["results"][0]["email_id"] == "item-2"
+
+
+def test_proxy_todo_and_summary_bound_internal_llm_input(
+    monkeypatch, load_mcp_server
+):
+    server = load_mcp_server()
+    body = "B" * 5000
+    email = SimpleNamespace(
+        subject="Test",
+        sender=SimpleNamespace(email_address="sender@example.com"),
+        text_body=body,
+        body=body,
+        importance="High",
+        flag_status=2,
+    )
+
+    class LlmClient(FakeAdminClient):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+
+        def list_delegated_emails(
+            self, mailbox, limit, unread_only, start_date, end_date
+        ):
+            self.calls.append(
+                (mailbox, limit, unread_only, start_date, end_date)
+            )
+            return [email]
+
+    client = LlmClient()
+    captured = []
+    monkeypatch.setattr(server, "_admin_client", lambda ctx: client)
+    monkeypatch.setattr(
+        server,
+        "call_llm",
+        lambda payload, prompt: captured.append((payload, prompt)) or "result",
+    )
+
+    todo = server.proxy_todo_emails("user1@example.com", limit=20)
+    summary = server.proxy_summary_yesterday(
+        "user1@example.com", unread_only=True, limit=20
+    )
+
+    assert todo.structured_content["results"]["processed_count"] == 1
+    assert summary.structured_content["results"]["processed_count"] == 1
+    assert len(captured) == 2
+    assert captured[0][0].count("B") == 2000
+    assert captured[1][0].count("B") == 2000
+    assert client.calls[0][1:3] == (20, False)
+    assert client.calls[1][1:3] == (20, True)
+    assert (client.calls[0][4] - client.calls[0][3]).days == 14
+    assert (client.calls[1][4] - client.calls[1][3]).days == 1
+
+
+@pytest.mark.parametrize("function_name", ["proxy_todo_emails", "proxy_summary_yesterday"])
+def test_proxy_llm_tools_reject_limits_above_twenty(
+    monkeypatch, load_mcp_server, function_name
+):
+    server = load_mcp_server()
+
+    class NoQueryClient:
+        def list_delegated_emails(self, *args, **kwargs):
+            pytest.fail("Exchange query must not run for invalid limit")
+
+    monkeypatch.setattr(server, "_admin_client", lambda ctx: NoQueryClient())
+
+    result = getattr(server, function_name)(
+        "user1@example.com", limit=21
+    )
+
+    assert result.structured_content["error"]["code"] == "INVALID_ARGUMENT"
+
+
+def test_proxy_llm_failure_is_explicit_and_sanitized(
+    monkeypatch, caplog, load_mcp_server
+):
+    server = load_mcp_server()
+    client = FakeAdminClient()
+    client.email1.text_body = "safe input"
+    monkeypatch.setattr(server, "_admin_client", lambda ctx: client)
+    monkeypatch.setattr(
+        server,
+        "call_llm",
+        lambda payload, prompt: (_ for _ in ()).throw(
+            RuntimeError("LLM_SECRET_RESPONSE")
+        ),
+    )
+    caplog.set_level(logging.ERROR, logger=server.__name__)
+
+    result = server.proxy_todo_emails("user1@example.com")
+
+    assert result.structured_content["error"]["code"] == "LLM_ERROR"
+    assert "LLM_SECRET_RESPONSE" not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
+def test_proxy_calendar_tools_are_read_only_sorted_and_bounded(
+    monkeypatch, load_mcp_server
+):
+    server = load_mcp_server()
+    client = FakeAdminClient()
+    monkeypatch.setattr(server, "_admin_client", lambda ctx: client)
+    monkeypatch.setattr(
+        server,
+        "BeautifulSoup",
+        lambda value, parser: SimpleNamespace(
+            get_text=lambda **kwargs: str(value).replace("<p>", "").replace("</p>", "")
+        ),
+    )
+
+    one = server.proxy_list_meetings(
+        "user1@example.com", num_days=10, limit=10
+    )
+    all_meetings = server.proxy_list_all_meetings(num_days=10, limit=1)
+
+    assert one.structured_content["results"][0]["mailbox"] == "user1@example.com"
+    assert one.structured_content["results"][0]["start"].endswith("+08:00")
+    assert all_meetings.structured_content["results"][0]["mailbox"] == "user2@example.com"
+    assert len(all_meetings.structured_content["results"]) == 1
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"num_days": 0, "limit": 10},
+        {"num_days": 32, "limit": 10},
+        {"num_days": 10, "limit": 0},
+        {"num_days": 10, "limit": 101},
+    ],
+)
+def test_proxy_calendar_tools_reject_invalid_bounds(
+    monkeypatch, load_mcp_server, kwargs
+):
+    server = load_mcp_server()
+
+    class NoCalendarQueryClient:
+        def get_delegated_meetings(self, *args, **kwargs):
+            pytest.fail("calendar query must not run for invalid bounds")
+
+    monkeypatch.setattr(
+        server, "_admin_client", lambda ctx: NoCalendarQueryClient()
+    )
+
+    result = server.proxy_list_meetings("user1@example.com", **kwargs)
+
+    assert result.structured_content["error"]["code"] == "INVALID_ARGUMENT"
+
+
+def test_proxy_list_all_meetings_fails_as_a_whole(
+    monkeypatch, load_mcp_server
+):
+    server = load_mcp_server()
+
+    class FailingCalendarClient(FakeAdminClient):
+        def get_delegated_meetings(
+            self, mailbox, start_date, end_date, limit
+        ):
+            if mailbox == "user2@example.com":
+                raise RuntimeError("CALENDAR_SECRET")
+            return super().get_delegated_meetings(
+                mailbox, start_date, end_date, limit
+            )
+
+    monkeypatch.setattr(
+        server, "_admin_client", lambda ctx: FailingCalendarClient()
+    )
+
+    result = server.proxy_list_all_meetings()
+
+    assert result.structured_content["results"] is None
+    assert result.structured_content["error"]["code"] == "EXCHANGE_ERROR"
 
 
 def test_attachment_is_base64_and_never_writes_a_server_path(
@@ -482,12 +668,27 @@ def test_admin_write_tools_always_report_fixed_sender(monkeypatch, load_mcp_serv
 
     draft = server.admin_create_draft(["to@example.com"], "Draft", "Body")
     sent = server.admin_send_email(["to@example.com"], "Message", "Body")
-    reply = server.proxy_reply_email("user1@example.com", "item-1", "Answer")
 
     assert draft.structured_content["results"]["from_mailbox"] == "admin@example.com"
     assert sent.structured_content["results"]["from_mailbox"] == "admin@example.com"
-    assert reply.structured_content["results"]["send_mode"] == "new_message"
-    assert reply.structured_content["results"]["from_mailbox"] == "admin@example.com"
+
+
+def test_mcp_discovery_exposes_only_approved_management_writes(load_mcp_server):
+    server = load_mcp_server()
+    registered = set(server.mcp.registered_tools)
+
+    assert {
+        "proxy_todo_emails",
+        "proxy_summary_yesterday",
+        "proxy_list_meetings",
+        "proxy_list_all_meetings",
+        "admin_create_draft",
+        "admin_send_email",
+        "list_emails",
+        "list_meetings",
+    } <= registered
+    assert "proxy_mark_email" not in registered
+    assert "proxy_reply_email" not in registered
 
 
 def test_all_management_tools_hide_context_from_the_model(load_mcp_server):

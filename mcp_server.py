@@ -575,6 +575,109 @@ def _admin_success(operation, results):
     )
 
 
+class InternalLlmError(RuntimeError):
+    pass
+
+
+def _validated_llm_limit(limit):
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
+        raise ValueError("limit 必须在 1 到 20 之间")
+    return limit
+
+
+def _bounded_email_body(email):
+    value = getattr(email, "text_body", None)
+    if value is None:
+        value = getattr(email, "body", "")
+    return str(value or "")[:2000]
+
+
+def _proxy_llm_payload(emails, include_todo_fields=False):
+    rows = []
+    for index, email in enumerate(emails):
+        sender = getattr(email, "sender", None)
+        fields = [
+            f"序号:{index}",
+            f"主题:{getattr(email, 'subject', '') or ''}",
+            f"发件人:{getattr(sender, 'email_address', '') or ''}",
+        ]
+        if include_todo_fields:
+            fields.extend(
+                [
+                    f"重要性:{getattr(email, 'importance', '') or ''}",
+                    f"待办标识:{getattr(email, 'flag_status', '') or ''}",
+                ]
+            )
+        fields.append(f"正文:{_bounded_email_body(email)}")
+        rows.append("|".join(fields))
+    return remove_blank_lines("\n".join(rows))
+
+
+def _call_proxy_llm(payload, prompt):
+    try:
+        result = call_llm(payload, prompt)
+    except Exception as error:
+        logger.error("代理只读摘要失败: error_type=%s", error.__class__.__name__)
+        raise InternalLlmError() from None
+    if not isinstance(result, str) or not result.strip():
+        logger.error("代理只读摘要失败: error_type=EmptyLlmResponse")
+        raise InternalLlmError() from None
+    return result
+
+
+def _validated_calendar_bounds(num_days, limit):
+    if (
+        isinstance(num_days, bool)
+        or not isinstance(num_days, int)
+        or not 1 <= num_days <= 31
+    ):
+        raise ValueError("num_days 必须在 1 到 31 之间")
+    if (
+        isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or not 1 <= limit <= 100
+    ):
+        raise ValueError("limit 必须在 1 到 100 之间")
+    return num_days, limit
+
+
+def _proxy_datetime(value):
+    if value is None:
+        return None
+    tz = ZoneInfo("Asia/Shanghai")
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=tz)
+    else:
+        value = value.astimezone(tz)
+    return value.isoformat()
+
+
+def _proxy_meeting(mailbox, meeting):
+    attendees = []
+    for attendee in getattr(meeting, "required_attendees", None) or []:
+        attendee_mailbox = getattr(attendee, "mailbox", None)
+        email_address = getattr(attendee_mailbox, "email_address", None)
+        if email_address:
+            attendees.append(email_address)
+    if len(attendees) > 10:
+        attendees = attendees[:10] + ["..."]
+    organizer = getattr(meeting, "organizer", None)
+    body = BeautifulSoup(
+        str(getattr(meeting, "body", "") or ""), "html.parser"
+    ).get_text(strip=True, separator=" ")[:2000]
+    return {
+        "mailbox": mailbox.strip().lower(),
+        "meeting_id": getattr(meeting, "id", None),
+        "subject": str(getattr(meeting, "subject", "") or ""),
+        "start": _proxy_datetime(getattr(meeting, "start", None)),
+        "end": _proxy_datetime(getattr(meeting, "end", None)),
+        "location": str(getattr(meeting, "location", "") or ""),
+        "organizer": getattr(organizer, "email_address", None),
+        "body": body,
+        "attendees": attendees,
+    }
+
+
 def _admin_failure(operation, error):
     if isinstance(error, PermissionError):
         code, message = "FORBIDDEN", "仅管理员账户可以调用此工具"
@@ -582,6 +685,8 @@ def _admin_failure(operation, error):
         code, message = "MAILBOX_NOT_ALLOWED", "目标邮箱不在代理白名单中"
     elif isinstance(error, AttachmentNotFoundError):
         code, message = "ATTACHMENT_NOT_FOUND", "目标附件不存在"
+    elif isinstance(error, InternalLlmError):
+        code, message = "LLM_ERROR", "内网摘要服务调用失败"
     elif isinstance(error, ValueError):
         code = (
             "ADMIN_CONFIG_ERROR"
@@ -754,6 +859,131 @@ def proxy_search_all_emails(query: str, limit: int = 20, ctx: Context = None):
         return _admin_failure("proxy_search_all_emails", error)
 
 
+@mcp.tool(name="proxy_todo_emails", exclude_args=['ctx'])
+def proxy_todo_emails(
+    mailbox: str, limit: int = 20, ctx: Context = None
+):
+    try:
+        client = _admin_client(ctx)
+        limit = _validated_llm_limit(limit)
+        tz = ZoneInfo("Asia/Shanghai")
+        end_date = datetime.now(tz=tz)
+        start_date = end_date - timedelta(days=14)
+        emails = list(
+            client.list_delegated_emails(
+                mailbox, limit, False, start_date, end_date
+            )
+        )[:limit]
+        prompt = (
+            EMAIL_TODO.format(follow="")
+            if "{follow}" in EMAIL_TODO
+            else EMAIL_TODO
+        )
+        summary = _call_proxy_llm(
+            _proxy_llm_payload(emails, include_todo_fields=True), prompt
+        )
+        return _admin_success(
+            "proxy_todo_emails",
+            {
+                "mailbox": mailbox.strip().lower(),
+                "processed_count": len(emails),
+                "summary": summary,
+            },
+        )
+    except Exception as error:
+        return _admin_failure("proxy_todo_emails", error)
+
+
+@mcp.tool(name="proxy_summary_yesterday", exclude_args=['ctx'])
+def proxy_summary_yesterday(
+    mailbox: str,
+    unread_only: bool = False,
+    limit: int = 20,
+    ctx: Context = None,
+):
+    try:
+        client = _admin_client(ctx)
+        limit = _validated_llm_limit(limit)
+        tz = ZoneInfo("Asia/Shanghai")
+        end_date = datetime.now(tz=tz)
+        start_date = end_date - timedelta(days=1)
+        emails = list(
+            client.list_delegated_emails(
+                mailbox, limit, unread_only, start_date, end_date
+            )
+        )[:limit]
+        summary = _call_proxy_llm(
+            _proxy_llm_payload(emails), EMAIL_YESTERDAY
+        )
+        return _admin_success(
+            "proxy_summary_yesterday",
+            {
+                "mailbox": mailbox.strip().lower(),
+                "processed_count": len(emails),
+                "summary": summary,
+            },
+        )
+    except Exception as error:
+        return _admin_failure("proxy_summary_yesterday", error)
+
+
+@mcp.tool(name="proxy_list_meetings", exclude_args=['ctx'])
+def proxy_list_meetings(
+    mailbox: str,
+    num_days: int = 10,
+    limit: int = 10,
+    ctx: Context = None,
+):
+    try:
+        client = _admin_client(ctx)
+        num_days, limit = _validated_calendar_bounds(num_days, limit)
+        tz = ZoneInfo("Asia/Shanghai")
+        start_date = datetime.now(tz=tz)
+        end_date = start_date + timedelta(days=num_days)
+        meetings = client.get_delegated_meetings(
+            mailbox, start_date, end_date, limit
+        )
+        return _admin_success(
+            "proxy_list_meetings",
+            [_proxy_meeting(mailbox, meeting) for meeting in meetings],
+        )
+    except Exception as error:
+        return _admin_failure("proxy_list_meetings", error)
+
+
+@mcp.tool(name="proxy_list_all_meetings", exclude_args=['ctx'])
+def proxy_list_all_meetings(
+    num_days: int = 10,
+    limit: int = 20,
+    ctx: Context = None,
+):
+    try:
+        client = _admin_client(ctx)
+        num_days, limit = _validated_calendar_bounds(num_days, limit)
+        tz = ZoneInfo("Asia/Shanghai")
+        start_date = datetime.now(tz=tz)
+        end_date = start_date + timedelta(days=num_days)
+        candidates = []
+        for mailbox in client.config.delegated_mailboxes:
+            for meeting in client.get_delegated_meetings(
+                mailbox, start_date, end_date, limit
+            ):
+                candidates.append((mailbox, meeting))
+        candidates.sort(
+            key=lambda value: getattr(value[1], "start", None)
+            or datetime.max.replace(tzinfo=tz)
+        )
+        return _admin_success(
+            "proxy_list_all_meetings",
+            [
+                _proxy_meeting(mailbox, meeting)
+                for mailbox, meeting in candidates[:limit]
+            ],
+        )
+    except Exception as error:
+        return _admin_failure("proxy_list_all_meetings", error)
+
+
 @mcp.tool(name="proxy_get_email", exclude_args=['ctx'])
 def proxy_get_email(mailbox: str, email_id: str, ctx: Context = None):
     try:
@@ -798,7 +1028,6 @@ def proxy_get_attachment(
         return _admin_failure("proxy_get_attachment", error)
 
 
-@mcp.tool(name="proxy_mark_email", exclude_args=['ctx'])
 def proxy_mark_email(
     mailbox: str, email_id: str, is_read: bool, ctx: Context = None
 ):
@@ -883,7 +1112,6 @@ def admin_send_email(
         return _admin_failure("admin_send_email", error)
 
 
-@mcp.tool(name="proxy_reply_email", exclude_args=['ctx'])
 def proxy_reply_email(
     source_mailbox: str,
     email_id: str,

@@ -17,10 +17,13 @@ class FakeFastMCP:
 
     def __init__(self, name):
         self.name = name
+        self.registered_tools = {}
 
     def tool(self, *args, **options):
         def decorate(function):
             function.__tool_options__ = options
+            tool_name = options.get("name", function.__name__)
+            self.registered_tools[tool_name] = function
             return function
 
         if args and callable(args[0]):
