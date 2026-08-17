@@ -615,6 +615,17 @@ def _proxy_email(mailbox, email, include_body=False):
     }
     if include_body:
         result["body"] = str(getattr(email, "body", ""))
+        result["attachments"] = [
+            {
+                "attachment_id": getattr(
+                    getattr(attachment, "attachment_id", None), "id", None
+                ),
+                "name": getattr(attachment, "name", None),
+                "content_type": getattr(attachment, "content_type", None),
+                "size": getattr(attachment, "size", None),
+            }
+            for attachment in getattr(email, "attachments", [])
+        ]
     return result
 
 

@@ -294,6 +294,17 @@ def test_every_management_tool_rejects_before_ews(
     assert result.structured_content["error"]["code"] == "FORBIDDEN"
 
 
+class MetadataOnlyAttachment:
+    attachment_id = SimpleNamespace(id="attachment-1")
+    name = "report.txt"
+    content_type = "text/plain"
+    size = 23
+
+    @property
+    def content(self):
+        pytest.fail("proxy_get_email must not download attachment content")
+
+
 class FakeAdminClient:
     def __init__(self):
         self.config = SimpleNamespace(
@@ -308,7 +319,7 @@ class FakeAdminClient:
             sender=SimpleNamespace(email_address="sender@example.com"),
             datetime_received=datetime(2026, 8, 17, 10, tzinfo=timezone.utc),
             is_read=False,
-            attachments=[],
+            attachments=[MetadataOnlyAttachment()],
             body="Full body",
         )
         self.email2 = SimpleNamespace(
@@ -370,6 +381,14 @@ def test_proxy_read_tools_return_mailbox_scoped_results(monkeypatch, load_mcp_se
     assert listed.structured_content["results"][0]["mailbox"] == "user1@example.com"
     assert searched.structured_content["results"][0]["email_id"] == "item-1"
     assert detail.structured_content["results"]["body"] == "Full body"
+    assert detail.structured_content["results"]["attachments"] == [
+        {
+            "attachment_id": "attachment-1",
+            "name": "report.txt",
+            "content_type": "text/plain",
+            "size": 23,
+        }
+    ]
     assert marked.structured_content["results"]["is_read"] is True
     assert client.marked == [("user1@example.com", "item-1", True)]
 
