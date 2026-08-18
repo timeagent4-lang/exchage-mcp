@@ -59,8 +59,9 @@ Linux 使用：
 
     python -m pytest -q
     python -m py_compile config.py outlook_client.py mcp_server.py
+    python scripts/verify_reproduction.py
 
-预期：34 项测试通过，三份运行源码编译通过。
+预期：34 项测试通过，三份运行源码编译通过，并输出 REPRODUCTION_OK、TOOL_COUNT=7。
 
 ### 6. 启动
 

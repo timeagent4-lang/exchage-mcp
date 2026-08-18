@@ -48,6 +48,7 @@
 - requirements.txt：锁定 Python 依赖。
 - .env.example：不含秘密的配置模板。
 - Dockerfile：容器复现入口。
+- scripts/verify_reproduction.py：使用真实 FastMCP 注册表核对 7 个工具及公开参数边界。
 
 ## 历史与参考
 
