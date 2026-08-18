@@ -69,9 +69,6 @@ def load_mcp_server(monkeypatch):
         llm_prompts.EMAIL_TODO = "todo"
         llm_prompts.EMAIL_YESTERDAY = "yesterday"
 
-        rsa = types.ModuleType("utils.rsa")
-        rsa.decrypt_message_1 = lambda value: value
-
         class FakeMySQL:
             def __enter__(self):
                 return self
@@ -100,7 +97,6 @@ def load_mcp_server(monkeypatch):
             "llm.utils": llm_utils,
             "llm.prompts": llm_prompts,
             "utils": package("utils"),
-            "utils.rsa": rsa,
             "utils.mysql": mysql,
         }
         for name, value in modules.items():
