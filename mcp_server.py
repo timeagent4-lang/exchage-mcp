@@ -9,6 +9,7 @@ from typing import List, Dict, Any, Optional
 
 from fastmcp import FastMCP
 from fastmcp import Context
+from fastmcp.server.dependencies import get_http_request
 from fastmcp.tools.tool import ToolResult
 from fastmcp.prompts.prompt import TextContent
 from dateutil import parser
@@ -44,7 +45,7 @@ mcp = FastMCP("OutlookMailServer")
 def _request_headers(ctx):
     if ctx is None:
         return {}
-    request = ctx.get_http_request()
+    request = get_http_request()
     return {str(key).lower(): value for key, value in request.headers.items()}
 
 

@@ -18,6 +18,14 @@ def set_admin_identity(monkeypatch):
     monkeypatch.setenv("OUTLOOK_ADMIN_EMAIL", "admin@example.com")
 
 
+def set_request_headers(monkeypatch, server, headers):
+    monkeypatch.setattr(
+        server,
+        "get_http_request",
+        lambda: SimpleNamespace(headers=headers),
+    )
+
+
 def test_matching_gateway_identity_gets_cached_admin_client(
     monkeypatch, load_mcp_server
 ):
@@ -25,10 +33,39 @@ def test_matching_gateway_identity_gets_cached_admin_client(
     set_admin_identity(monkeypatch)
     sentinel = object()
     monkeypatch.setattr(server, "initialize_admin_outlook_client", lambda: sentinel)
+    set_request_headers(
+        monkeypatch,
+        server,
+        {"X-LanId": "domain\\admin01", "X-Email": "ADMIN@example.com"},
+    )
 
     result = server._admin_client(
         FakeContext({"X-LanId": "domain\\admin01", "X-Email": "ADMIN@example.com"})
     )
+
+    assert result is sentinel
+
+
+def test_admin_client_reads_headers_from_fastmcp_dependency(
+    monkeypatch, load_mcp_server
+):
+    server = load_mcp_server()
+    set_admin_identity(monkeypatch)
+    sentinel = object()
+    monkeypatch.setattr(server, "initialize_admin_outlook_client", lambda: sentinel)
+    monkeypatch.setattr(
+        server,
+        "get_http_request",
+        lambda: SimpleNamespace(
+            headers={
+                "x-lanid": "DOMAIN\\Admin01",
+                "x-email": "admin@example.com",
+            }
+        ),
+        raising=False,
+    )
+
+    result = server._admin_client(object())
 
     assert result is sentinel
 
@@ -48,6 +85,7 @@ def test_non_admin_identity_is_rejected_before_client_initialization(
 ):
     server = load_mcp_server()
     set_admin_identity(monkeypatch)
+    set_request_headers(monkeypatch, server, headers)
     monkeypatch.setattr(
         server,
         "initialize_admin_outlook_client",
@@ -293,6 +331,11 @@ def test_every_management_tool_rejects_before_ews(
 ):
     server = load_mcp_server()
     set_admin_identity(monkeypatch)
+    set_request_headers(
+        monkeypatch,
+        server,
+        {"x-lanid": "DOMAIN\\Other", "x-email": "other@example.com"},
+    )
     monkeypatch.setattr(
         server,
         "initialize_admin_outlook_client",
