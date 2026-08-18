@@ -1,67 +1,52 @@
 # 邮件 MCP 实现状态
 
-更新日期：2026-08-17
+更新日期：2026-08-18
 
-## 当前基线
+## 当前最终基线
 
-`main` 使用最小 Gateway 扩展方案，不包含早期复杂的 impersonation 实现。
+- main 使用自邮箱二次鉴权方案。
+- Gateway 认证用户并覆盖可信 x-lanid、x-email。
+- MCP 不接收用户 Exchange 密码。
+- 服务器固定 Exchange 服务凭据只从环境变量读取。
+- x-email 是每次请求唯一允许访问的邮箱。
+- 无代理邮箱白名单，无管理员例外，无跨邮箱入口。
+- 用户不能通过工具参数选择 mailbox。
 
-- Gateway 通过可信 `x-lanid`、`x-email` 识别唯一管理员。
-- 管理员凭据只从服务器环境变量加载。
-- 代理邮箱必须存在于 `OUTLOOK_DELEGATED_MAILBOXES` 白名单。
-- 个人邮箱原有工具和调用路径保持不变。
-- 管理员只能从自己的邮箱创建草稿和发送邮件。
-- 代理邮箱对 MCP 严格只读。
+## 当前工具
 
-最初照片版的三份源码已原样归档到 `archive/initial-photo-version/`，只用于比较和追溯，不参与运行。
+只注册 7 个原始个人工具：
 
-## 已保留并验证的功能
+1. list_emails
+2. todo_emails
+3. summary_yesterday
+4. search_mail
+5. create_mail_draft
+6. create_meeting
+7. list_meetings
 
-以下能力已经在真实测试环境或本地自动化测试中验证：
+所有 proxy_ 和 admin_ 工具已经删除。
 
-- 管理员账号登录 Exchange。
-- 管理员读取已授权代理邮箱。
-- FastMCP SSE 连接及真实请求头注入。
-- 管理员身份校验和非管理员拒绝。
-- 代理邮箱白名单限制。
-- 代理邮件列表、全部邮箱列表、搜索、跨邮箱搜索、详情和附件下载。
-- 管理员使用自己邮箱创建草稿和发送邮件。
-- 附件大小限制、异常信息脱敏以及敏感日志保护。
-- FastMCP 2.14.7 和 exchangelib 5.6.0 的现有兼容保护。
-- 管理员配置与个人配置统一读取 `OUTLOOK_SERVER`，避免连接到不同 Exchange host。
+## 当前代码状态
 
-## 本次新增功能
+- config.py：固定服务凭据 + 可信请求邮箱。
+- outlook_client.py：只创建当前请求邮箱的 Account。
+- mcp_server.py：统一从真实 FastMCP 请求读取身份。
+- archive/initial-photo-version：保留最初照片版三份源码，仅用于追溯。
 
-新增四个管理员专用、代理邮箱只读工具：
+## 当前自动化验证
 
-- `proxy_todo_emails`：读取最近 14 天、最多 20 封邮件，单封正文最多传入 2,000 字符进行待办提取。
-- `proxy_summary_yesterday`：读取最近 24 小时、最多 20 封邮件，生成摘要。
-- `proxy_list_meetings`：查看指定代理邮箱未来日程。
-- `proxy_list_all_meetings`：汇总白名单内全部代理邮箱未来日程并按开始时间排序。
+- 完整 pytest：30 项。
+- Python 编译检查覆盖 config.py、outlook_client.py、mcp_server.py。
+- 工具发现必须精确等于 7 个。
+- 运行代码中不允许出现 x-encrypted-password 或 OUTLOOK_DELEGATED_MAILBOXES。
 
-安全边界：
+## 上线前剩余验证
 
-- `proxy_mark_email` 和 `proxy_reply_email` 不再注册为 MCP 工具。
-- 不提供代理邮箱标记已读、回复、草稿、发送、创建会议、修改会议或删除会议能力。
-- `admin_create_draft` 和 `admin_send_email` 继续保留，但只操作管理员自己的邮箱。
-- 待办和摘要输入有数量与正文长度上限，LLM 错误返回脱敏错误码。
-- 日程查询天数限制为 1 至 31 天，返回数量限制为 1 至 100 条。
+1. 通过 Gateway 使用用户 A 验证邮件、日程和草稿。
+2. 通过 Gateway 使用用户 B 重复验证。
+3. 确认 A、B 结果互不交叉。
+4. 确认 Gateway 覆盖客户端伪造的 x-email。
+5. 确认用户网络无法直接访问 MCP 7701 端口。
+6. 确认日志和请求中没有用户 Exchange 密码。
 
-## 当前验证结果
-
-- 本地完整自动化测试：63 项通过。
-- `config.py`、`outlook_client.py`、`mcp_server.py` 编译检查通过。
-- 最初照片版三份归档文件与本地 Git 原始快照逐个 blob hash 一致。
-
-这些结果证明代码级行为和回归测试通过，不替代最终服务器及智能体平台验证。
-
-## 接下来只做的验证
-
-1. 将当前 `main` 的最终源码同步到测试服务器，保留服务器真实 `.env`，不要用照片或本地配置覆盖。
-2. 使用现有 Python 3.12、FastMCP 2.14.7、exchangelib 5.6.0 环境重启 MCP 服务。
-3. 通过真实 SSE 客户端确认四个新增工具可发现，且 `proxy_mark_email`、`proxy_reply_email` 不可发现。
-4. 使用一封无敏感内容的测试邮件，只读调用待办和最近 24 小时摘要。
-5. 使用已授权测试邮箱，只读调用单邮箱日程；确认所有白名单邮箱都有 Calendar 读取权限后，再调用全部邮箱日程。
-6. 在智能体平台验证管理员成功、非管理员拒绝、非白名单邮箱拒绝，并确认 Gateway 会覆盖或拒绝浏览器伪造的身份头。
-
-验证期间不调用任何代理写操作，不输出邮箱地址、邮件正文、日程内容、认证头、密码或密钥。
+代码测试不能替代这组真实身份隔离验证。
