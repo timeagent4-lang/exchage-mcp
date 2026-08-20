@@ -1,11 +1,11 @@
 # 邮件 MCP 实现状态
 
-更新日期：2026-08-18
+更新日期：2026-08-20
 
 ## 当前最终基线
 
 - main 使用自邮箱二次鉴权方案。
-- Gateway 认证用户并覆盖可信 x-lanid、x-email。
+- Gateway 认证用户并覆盖可信 x-email。
 - MCP 不接收用户 Exchange 密码。
 - 服务器固定 Exchange 服务凭据只从环境变量读取。
 - x-email 是每次请求唯一允许访问的邮箱。
@@ -30,12 +30,12 @@
 
 - config.py：固定服务凭据 + 可信请求邮箱。
 - outlook_client.py：只创建当前请求邮箱的 Account。
-- mcp_server.py：统一从真实 FastMCP 请求读取身份。
+- mcp_server.py：统一从真实 FastMCP 请求读取可信目标邮箱。
 - archive/initial-photo-version：保留最初照片版三份源码，仅用于追溯。
 
 ## 当前自动化验证
 
-- 完整 pytest：30 项。
+- 完整 pytest：42 项。
 - Python 编译检查覆盖 config.py、outlook_client.py、mcp_server.py。
 - 工具发现必须精确等于 7 个。
 - 运行代码中不允许出现 x-encrypted-password 或 OUTLOOK_DELEGATED_MAILBOXES。

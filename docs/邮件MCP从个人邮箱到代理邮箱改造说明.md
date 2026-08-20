@@ -1,6 +1,6 @@
 # 邮件 MCP 最终改造说明
 
-更新日期：2026-08-18
+更新日期：2026-08-20
 
 ## 1. 最终目标
 
@@ -9,8 +9,8 @@
 系统继续对外提供最初版本的 7 个个人工具，但 Exchange 登录方式改为：
 
 1. 用户先在智能体平台登录。
-2. Gateway 完成身份认证，并覆盖写入可信 x-lanid、x-email。
-3. MCP 只从当前 HTTP 请求读取这两个字段，不允许模型在工具参数中填写身份或邮箱。
+2. Gateway 完成身份认证，并覆盖写入可信 x-email。
+3. MCP 只从当前 HTTP 请求读取该字段，不允许模型在工具参数中填写身份或邮箱。
 4. MCP 使用服务器保存的固定 Exchange 服务账号凭据登录。
 5. x-email 是本次请求唯一允许访问的邮箱。
 6. 每个用户只能管理自己的邮件和日程，无管理员跨邮箱例外。
@@ -21,17 +21,17 @@
         ↓
     Gateway 验证用户身份
         ↓
-    Gateway 覆盖 x-lanid / x-email
+    Gateway 覆盖 x-email
         ↓
     FastMCP 读取当前 HTTP 请求上下文
         ↓
-    MCP 校验两个身份字段都存在
+    MCP 校验 x-email 存在
         ↓
     服务器固定 Exchange 凭据 + 可信 x-email
         ↓
     Exchange DELEGATE 访问当前用户自己的邮箱
 
-ctx: Context = None 只是 FastMCP 的上下文注入参数。真实 MCP 请求中 FastMCP 会注入 Context；等号后的 None 仅用于直接函数测试。x-lanid 和 x-email 不作为工具参数，避免模型或调用者自行指定别人的邮箱。
+ctx: Context = None 只是 FastMCP 的上下文注入参数。真实 MCP 请求中 FastMCP 会注入 Context；等号后的 None 仅用于直接函数测试。x-email 不作为工具参数，避免模型或调用者自行指定别人的邮箱。
 
 MCP 信任 Gateway，因此生产环境不能让用户绕过 Gateway 直接访问 7701 端口。Gateway 必须覆盖客户端自带的同名请求头。
 
@@ -63,12 +63,7 @@ MCP 最终只发现以下 7 个工具：
 
 ### 4.1 请求者身份
 
-后台通过两个 Gateway 可信字段识别请求者：
-
-- x-lanid：登录用户的域身份；
-- x-email：登录用户对应的唯一目标邮箱。
-
-缺少任一字段时，MCP 在初始化 Exchange 客户端之前拒绝请求。
+后台使用 Gateway 提供的 x-email 作为登录用户对应的唯一目标邮箱。用户 LANID 不参与 Exchange 登录或邮箱选择。缺少 x-email 时，MCP 在初始化 Exchange 客户端之前拒绝请求。
 
 ### 4.2 Exchange 登录凭据
 
@@ -113,6 +108,7 @@ OUTLOOK_ADMIN_ 名称仅为兼容已经部署的环境变量，代码中不再�
 - 使用 FastMCP 2.14.7 的 get_http_request() 读取真实请求；
 - 直接函数测试时才回退到 ctx.get_http_request()；
 - 所有 7 个工具统一经过相同身份和邮箱初始化路径；
+- todo_emails 直接整理目标 mailbox 中的邮件，不再查询 LANID 或关注联系人数据库；
 - 工具参数中没有 mailbox、LANID、邮箱身份或密码；
 - 所有 Context 都保持精确类型 ctx: Context = None 并从模型参数中排除；
 - 敏感输入和底层异常正文不写入日志。
@@ -149,7 +145,7 @@ OUTLOOK_ADMIN_ 名称仅为兼容已经部署的环境变量，代码中不再�
 - 只发现 7 个工具；
 - 所有工具隐藏并正确标注 FastMCP Context；
 - 工具不接受邮箱选择或密码参数；
-- 只使用 x-lanid/x-email 即可初始化；
+- 只使用可信 x-email 即可初始化；
 - 缺少可信身份时在 Exchange 初始化前拒绝；
 - x-email 决定 Exchange Account 的目标邮箱；
 - 固定凭据来自服务器环境；
@@ -158,7 +154,7 @@ OUTLOOK_ADMIN_ 名称仅为兼容已经部署的环境变量，代码中不再�
 - 敏感请求内容和异常正文不进入日志；
 - 服务仍以 SSE 方式监听 0.0.0.0:7701。
 
-当前本地完整测试为 30 项。真实生产验收还必须通过 Gateway 分别使用两个不同用户验证：
+当前本地完整测试为 42 项。真实生产验收还必须通过 Gateway 分别使用两个不同用户验证：
 
 1. 用户 A 只能看到用户 A 的邮件和日程；
 2. 用户 B 只能看到用户 B 的邮件和日程；

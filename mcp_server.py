@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Optional
 from zoneinfo import ZoneInfo
 
@@ -14,7 +14,6 @@ from config import OutlookConfig
 from llm.prompts import EMAIL_SUMMARY, EMAIL_TODO, EMAIL_YESTERDAY
 from llm.utils import call_llm, remove_blank_lines
 from outlook_client import OutlookClient
-from utils.mysql import MySQLOperations
 
 
 load_dotenv()
@@ -28,6 +27,11 @@ logger = logging.getLogger(__name__)
 
 mcp = FastMCP("OutlookMailServer")
 
+LOCAL_TIMEZONE = ZoneInfo("Asia/Shanghai")
+LLM_EMAIL_LIMIT = 50
+LLM_BODY_LIMIT = 2000
+LLM_INPUT_LIMIT = 60000
+
 
 def _request_headers(ctx: Context = None) -> Dict[str, str]:
     """读取 Gateway 注入的当前请求头，并统一键名。"""
@@ -37,9 +41,6 @@ def _request_headers(ctx: Context = None) -> Dict[str, str]:
         request = get_http_request()
     except (LookupError, RuntimeError):
         pass
-
-    if request is None and ctx is not None and hasattr(ctx, "get_http_request"):
-        request = ctx.get_http_request()
 
     raw_headers = getattr(request, "headers", {}) if request is not None else {}
     return {
@@ -57,16 +58,10 @@ def initialize_outlook_client(
         str(key).lower(): str(value).strip()
         for key, value in (headers or {}).items()
     }
-    landid = normalized.get("x-lanid", "")
     email = normalized.get("x-email", "").lower()
-    missing = [
-        name
-        for name, value in (("x-lanid", landid), ("x-email", email))
-        if not value
-    ]
-    if missing:
+    if not email:
         logger.warning("拒绝缺少可信身份的请求")
-        raise PermissionError("缺少可信身份请求头: " + ", ".join(missing))
+        raise PermissionError("缺少可信身份请求头: x-email")
 
     config = OutlookConfig.from_service_env(email)
     return OutlookClient(config)
@@ -98,13 +93,53 @@ def _log_tool_error(tool_name: str, exc: Exception) -> None:
     logger.error("%s 执行失败: error_type=%s", tool_name, exc.__class__.__name__)
 
 
+def _tool_failure(
+    tool_name: str,
+    *,
+    exc: Exception = None,
+    error_code: str = None,
+    results=None,
+) -> ToolResult:
+    if exc is not None:
+        _log_tool_error(tool_name, exc)
+    if error_code is None:
+        if isinstance(exc, PermissionError):
+            error_code = "IDENTITY_MISSING"
+        elif isinstance(exc, ValueError):
+            error_code = "CONFIG_ERROR"
+        elif exc is not None and "timeout" in exc.__class__.__name__.lower():
+            error_code = "UPSTREAM_TIMEOUT"
+        else:
+            error_code = "UPSTREAM_ERROR"
+    return ToolResult(
+        content=f"{tool_name} 执行失败",
+        structured_content={
+            "ok": False,
+            "error_code": error_code,
+            "results": results,
+        },
+    )
+
+
+def _format_local_datetime(value) -> Optional[str]:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(LOCAL_TIMEZONE).strftime("%Y-%m-%d %H:%M")
+
+
+def _bounded_llm_input(rows) -> str:
+    return remove_blank_lines("\n".join(rows))[:LLM_INPUT_LIMIT]
+
+
 @mcp.tool(name="list_emails", exclude_args=["ctx"])
 def list_emails(ctx: Context = None) -> ToolResult:
     """查看当前登录用户最近七天的邮件。"""
 
     try:
         outlook_client, _ = _client_and_headers(ctx)
-        tz = ZoneInfo("Asia/Shanghai")
+        tz = LOCAL_TIMEZONE
         end_date = datetime.now(tz)
         start_date = end_date - timedelta(days=7)
         emails = outlook_client.get_emails(
@@ -120,11 +155,7 @@ def list_emails(ctx: Context = None) -> ToolResult:
                 {
                     "subject": getattr(email, "subject", None),
                     "sender": _sender_email(email),
-                    "datetime_received": (
-                        (received + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M")
-                        if received
-                        else None
-                    ),
+                    "datetime_received": _format_local_datetime(received),
                     "body": _email_text(email),
                     "is_read": getattr(email, "is_read", None),
                 }
@@ -134,11 +165,7 @@ def list_emails(ctx: Context = None) -> ToolResult:
             structured_content={"results": result},
         )
     except Exception as exc:
-        _log_tool_error("list_emails", exc)
-        return ToolResult(
-            content="list_emails 执行失败",
-            structured_content={"results": None},
-        )
+        return _tool_failure("list_emails", exc=exc, results=None)
 
 
 @mcp.tool(name="todo_emails", exclude_args=["ctx"])
@@ -146,20 +173,9 @@ def todo_emails(ctx: Context = None) -> ToolResult:
     """从当前登录用户的邮件中提取待办事项。"""
 
     try:
-        outlook_client, headers = _client_and_headers(ctx)
-        x_lanid = headers["x-lanid"]
-        x_email = headers["x-email"].lower()
+        outlook_client, _ = _client_and_headers(ctx)
 
-        with MySQLOperations() as connection:
-            contacts = connection.select_by_id(x_lanid)
-        follows = [
-            item["contact_email"]
-            for item in contacts
-            if item.get("contact_email")
-        ]
-        todo_prompt = EMAIL_TODO.format(follow=";".join(follows))
-
-        tz = ZoneInfo("Asia/Shanghai")
+        tz = LOCAL_TIMEZONE
         end_date = datetime.now(tz)
         start_date = end_date - timedelta(days=14)
         emails = outlook_client.get_emails(
@@ -173,36 +189,23 @@ def todo_emails(ctx: Context = None) -> ToolResult:
         ]
         count = 0
         for email in emails:
-            recipients = getattr(email, "to_recipients", None)
-            if not recipients:
-                continue
-            recipient_addresses = [
-                str(getattr(item, "email_address", "")).lower()
-                for item in recipients
-            ]
-            if x_email not in recipient_addresses:
-                continue
             flag = "是" if getattr(email, "flag_status", None) == 2 else "否"
             rows.append(
                 f"{count}|{getattr(email, 'subject', '')}|"
-                f"{_email_text(email)}|{_sender_name(email)}|"
+                f"{_email_text(email, limit=LLM_BODY_LIMIT)}|{_sender_name(email)}|"
                 f"{_sender_email(email) or ''}|"
                 f"{getattr(email, 'importance', '')}|{flag}"
             )
             count += 1
 
         logger.info("待办提取准备完成: email_count=%s", count)
-        summary = call_llm(remove_blank_lines("\n".join(rows)), todo_prompt)
+        summary = call_llm(_bounded_llm_input(rows), EMAIL_TODO)
         return ToolResult(
             content="todo_emails 执行成功",
             structured_content={"results": summary},
         )
     except Exception as exc:
-        _log_tool_error("todo_emails", exc)
-        return ToolResult(
-            content="todo_emails 执行失败",
-            structured_content={"results": ""},
-        )
+        return _tool_failure("todo_emails", exc=exc, results="")
 
 
 @mcp.tool(name="summary_yesterday", exclude_args=["ctx"])
@@ -214,12 +217,13 @@ def summary_yesterday(
 
     try:
         outlook_client, _ = _client_and_headers(ctx)
-        tz = ZoneInfo("Asia/Shanghai")
+        tz = LOCAL_TIMEZONE
         end_date = datetime.now(tz)
         start_date = end_date - timedelta(days=1)
         emails = outlook_client.get_emails(
             start_date=start_date,
             end_date=end_date,
+            limit=LLM_EMAIL_LIMIT,
             unread_only=unread_only,
         )
 
@@ -227,11 +231,11 @@ def summary_yesterday(
         for index, email in enumerate(emails):
             rows.append(
                 f"{index}|{getattr(email, 'subject', '')}|"
-                f"{_email_text(email)}|{_sender_name(email)}"
+                f"{_email_text(email, limit=LLM_BODY_LIMIT)}|{_sender_name(email)}"
             )
         logger.info("昨日邮件总结准备完成: email_count=%s", len(rows) - 1)
         summary = call_llm(
-            remove_blank_lines("\n".join(rows)),
+            _bounded_llm_input(rows),
             EMAIL_YESTERDAY,
         )
         return ToolResult(
@@ -239,11 +243,7 @@ def summary_yesterday(
             structured_content={"results": summary},
         )
     except Exception as exc:
-        _log_tool_error("summary_yesterday", exc)
-        return ToolResult(
-            content="summary_yesterday 执行失败",
-            structured_content={"results": ""},
-        )
+        return _tool_failure("summary_yesterday", exc=exc, results="")
 
 
 @mcp.tool(name="search_mail", exclude_args=["ctx"])
@@ -264,11 +264,7 @@ def search_mail(
                 {
                     "subject": getattr(email, "subject", None),
                     "sender": _sender_email(email),
-                    "datetime_received": (
-                        (received + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M")
-                        if received
-                        else None
-                    ),
+                    "datetime_received": _format_local_datetime(received),
                     "body": _email_text(email, limit=10000),
                 }
             )
@@ -278,11 +274,7 @@ def search_mail(
             structured_content={"results": result},
         )
     except Exception as exc:
-        _log_tool_error("search_mail", exc)
-        return ToolResult(
-            content="search_mail 执行失败",
-            structured_content={"results": []},
-        )
+        return _tool_failure("search_mail", exc=exc, results=[])
 
 
 @mcp.tool(name="create_mail_draft", exclude_args=["ctx"])
@@ -307,11 +299,13 @@ def create_mail_draft(
             recipients,
         )
         if success is not True:
-            return ToolResult(content="create_mail_draft 执行失败")
+            return _tool_failure(
+                "create_mail_draft",
+                error_code="EXCHANGE_WRITE_FAILED",
+            )
         return ToolResult(content="create_mail_draft 执行成功")
     except Exception as exc:
-        _log_tool_error("create_mail_draft", exc)
-        return ToolResult(content="create_mail_draft 执行失败")
+        return _tool_failure("create_mail_draft", exc=exc)
 
 
 def _parse_meeting_time(
@@ -336,22 +330,36 @@ def create_meeting(
     end_date: Optional[str] = None,
     ctx: Context = None,
 ) -> ToolResult:
-    """在当前登录用户的日历中创建会议草稿。"""
+    """在当前登录用户的日历中创建并发送会议邀请。"""
 
     try:
         outlook_client, headers = _client_and_headers(ctx)
-        tz = ZoneInfo("Asia/Shanghai")
-        default_start = datetime.now(tz)
+        if not start_date or not str(start_date).strip():
+            return _tool_failure(
+                "create_meeting",
+                error_code="INVALID_MEETING_TIME",
+            )
         try:
-            actual_start = _parse_meeting_time(start_date, default_start, tz)
+            actual_start = _parse_meeting_time(
+                start_date,
+                datetime.now(LOCAL_TIMEZONE),
+                LOCAL_TIMEZONE,
+            )
             actual_end = _parse_meeting_time(
                 end_date,
                 actual_start + timedelta(hours=1),
-                tz,
+                LOCAL_TIMEZONE,
             )
         except (TypeError, ValueError, OverflowError):
-            actual_start = default_start
-            actual_end = default_start + timedelta(hours=1)
+            return _tool_failure(
+                "create_meeting",
+                error_code="INVALID_MEETING_TIME",
+            )
+        if actual_end <= actual_start:
+            return _tool_failure(
+                "create_meeting",
+                error_code="INVALID_MEETING_TIME",
+            )
 
         trusted_email = headers["x-email"].lower()
         recipients = [trusted_email]
@@ -368,11 +376,13 @@ def create_meeting(
             actual_end,
         )
         if success is not True:
-            return ToolResult(content="create_meeting 执行失败")
+            return _tool_failure(
+                "create_meeting",
+                error_code="EXCHANGE_WRITE_FAILED",
+            )
         return ToolResult(content="create_meeting 执行成功")
     except Exception as exc:
-        _log_tool_error("create_meeting", exc)
-        return ToolResult(content="create_meeting 执行失败")
+        return _tool_failure("create_meeting", exc=exc)
 
 
 @mcp.tool(name="list_meetings", exclude_args=["ctx"])
@@ -384,7 +394,7 @@ def list_meetings(
 
     try:
         outlook_client, _ = _client_and_headers(ctx)
-        tz = ZoneInfo("Asia/Shanghai")
+        tz = LOCAL_TIMEZONE
         start_date = datetime.now(tz)
         end_date = start_date + timedelta(days=num_days)
         meetings = outlook_client.get_meeting(start_date, end_date, 10)
@@ -412,16 +422,8 @@ def list_meetings(
             result.append(
                 {
                     "subject": getattr(meeting, "subject", None),
-                    "start": (
-                        (start + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M")
-                        if start
-                        else None
-                    ),
-                    "end": (
-                        (end + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M")
-                        if end
-                        else None
-                    ),
+                    "start": _format_local_datetime(start),
+                    "end": _format_local_datetime(end),
                     "location": getattr(meeting, "location", None),
                     "organizer": (
                         getattr(organizer, "email_address", None)
@@ -437,11 +439,7 @@ def list_meetings(
             structured_content={"results": result},
         )
     except Exception as exc:
-        _log_tool_error("list_meetings", exc)
-        return ToolResult(
-            content="list_meetings 执行失败",
-            structured_content={"results": []},
-        )
+        return _tool_failure("list_meetings", exc=exc, results=[])
 
 
 if __name__ == "__main__":

@@ -1,7 +1,9 @@
 import inspect
 import logging
 import runpy
+from datetime import datetime, timezone
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -65,7 +67,7 @@ def test_all_tool_business_arguments_have_schema_types(load_mcp_server):
             assert parameter.annotation is not inspect.Parameter.empty
 
 
-def test_personal_client_uses_identity_headers_without_password_header(
+def test_personal_client_uses_trusted_email_without_password_header(
     monkeypatch, load_mcp_server
 ):
     server = load_mcp_server()
@@ -80,9 +82,7 @@ def test_personal_client_uses_identity_headers_without_password_header(
     )
     monkeypatch.setattr(server, "OutlookClient", lambda value: value)
 
-    result = server.initialize_outlook_client(
-        {"x-lanid": "DOMAIN\\User01", "x-email": "User@Example.com"}
-    )
+    result = server.initialize_outlook_client({"x-email": "User@Example.com"})
 
     assert captured == {"target_email": "user@example.com"}
     assert result is config
@@ -90,9 +90,9 @@ def test_personal_client_uses_identity_headers_without_password_header(
 
 @pytest.mark.parametrize(
     "headers",
-    [{}, {"x-lanid": "DOMAIN\\User01"}, {"x-email": "user@example.com"}],
+    [{}, {"x-lanid": "DOMAIN\\User01"}],
 )
-def test_client_initialization_rejects_missing_gateway_identity(
+def test_client_initialization_rejects_missing_trusted_email(
     monkeypatch, load_mcp_server, headers
 ):
     server = load_mcp_server()
@@ -103,8 +103,52 @@ def test_client_initialization_rejects_missing_gateway_identity(
         raising=False,
     )
 
-    with pytest.raises(PermissionError, match="x-lanid|x-email"):
+    with pytest.raises(PermissionError, match="x-email"):
         server.initialize_outlook_client(headers)
+
+
+def test_todo_emails_uses_mailbox_contents_without_lanid_or_contact_lookup(
+    monkeypatch, load_mcp_server
+):
+    server = load_mcp_server()
+    captured = {}
+    email = SimpleNamespace(
+        subject="Action required",
+        text_body="Please confirm by Friday.",
+        body="",
+        sender=SimpleNamespace(name="Sender", email_address="sender@example.com"),
+        importance="High",
+        flag_status=2,
+        to_recipients=None,
+    )
+
+    class TodoClient:
+        def get_emails(self, *args, **kwargs):
+            return [email]
+
+    monkeypatch.setattr(
+        server,
+        "initialize_outlook_client",
+        lambda headers: TodoClient(),
+    )
+    monkeypatch.setattr(
+        server,
+        "get_http_request",
+        lambda: SimpleNamespace(headers={"x-email": "user@example.com"}),
+    )
+    monkeypatch.setattr(
+        server,
+        "call_llm",
+        lambda content, prompt: captured.update(content=content, prompt=prompt)
+        or "todo-result",
+    )
+
+    result = server.todo_emails(ctx=object())
+
+    assert result.content == "todo_emails 执行成功"
+    assert result.structured_content == {"results": "todo-result"}
+    assert "Action required" in captured["content"]
+    assert captured["prompt"] == server.EMAIL_TODO
 
 
 def test_tool_reads_gateway_headers_from_fastmcp_request(
@@ -132,6 +176,235 @@ def test_tool_reads_gateway_headers_from_fastmcp_request(
     assert captured["headers"]["x-email"] == "User@Example.com"
 
 
+def test_context_method_is_not_accepted_as_identity_source(
+    load_mcp_server,
+):
+    server = load_mcp_server()
+
+    result = server.list_emails(
+        ctx=FakeContext({"x-email": "forged@example.com"})
+    )
+
+    assert result.content == "list_emails 执行失败"
+    assert result.structured_content == {
+        "ok": False,
+        "error_code": "IDENTITY_MISSING",
+        "results": None,
+    }
+
+
+def test_list_emails_converts_aware_times_without_double_shift(
+    monkeypatch, load_mcp_server
+):
+    server = load_mcp_server()
+    shanghai = ZoneInfo("Asia/Shanghai")
+    messages = [
+        SimpleNamespace(
+            subject="local",
+            sender=None,
+            datetime_received=datetime(2026, 8, 20, 9, 30, tzinfo=shanghai),
+            text_body="body",
+            is_read=False,
+        ),
+        SimpleNamespace(
+            subject="utc",
+            sender=None,
+            datetime_received=datetime(2026, 8, 20, 1, 30, tzinfo=timezone.utc),
+            text_body="body",
+            is_read=False,
+        ),
+    ]
+
+    class MailClient:
+        def get_emails(self, *args, **kwargs):
+            return messages
+
+    monkeypatch.setattr(
+        server,
+        "get_http_request",
+        lambda: SimpleNamespace(headers={"x-email": "user@example.com"}),
+    )
+    monkeypatch.setattr(
+        server,
+        "initialize_outlook_client",
+        lambda headers: MailClient(),
+    )
+
+    result = server.list_emails(ctx=object())
+
+    assert [
+        item["datetime_received"]
+        for item in result.structured_content["results"]
+    ] == ["2026-08-20 09:30", "2026-08-20 09:30"]
+
+
+@pytest.mark.parametrize("start_date", [None, "", "not-a-time"])
+def test_create_meeting_rejects_missing_or_invalid_start_time(
+    monkeypatch, load_mcp_server, start_date
+):
+    server = load_mcp_server()
+    calls = []
+
+    class MeetingClient:
+        def create_meeting_draft(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return True
+
+    monkeypatch.setattr(
+        server,
+        "get_http_request",
+        lambda: SimpleNamespace(headers={"x-email": "user@example.com"}),
+    )
+    monkeypatch.setattr(
+        server,
+        "initialize_outlook_client",
+        lambda headers: MeetingClient(),
+    )
+    monkeypatch.setattr(
+        server.parser,
+        "parse",
+        lambda value: (
+            datetime.fromisoformat(value)
+            if value != "not-a-time"
+            else (_ for _ in ()).throw(ValueError("invalid time"))
+        ),
+    )
+
+    result = server.create_meeting(
+        "Meeting",
+        "Body",
+        "guest@example.com",
+        start_date=start_date,
+        end_date="2026-08-20 11:00",
+        ctx=object(),
+    )
+
+    assert result.content == "create_meeting 执行失败"
+    assert result.structured_content["error_code"] == "INVALID_MEETING_TIME"
+    assert calls == []
+
+
+def test_create_meeting_rejects_end_not_after_start(
+    monkeypatch, load_mcp_server
+):
+    server = load_mcp_server()
+    calls = []
+
+    class MeetingClient:
+        def create_meeting_draft(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return True
+
+    monkeypatch.setattr(
+        server,
+        "get_http_request",
+        lambda: SimpleNamespace(headers={"x-email": "user@example.com"}),
+    )
+    monkeypatch.setattr(
+        server,
+        "initialize_outlook_client",
+        lambda headers: MeetingClient(),
+    )
+    monkeypatch.setattr(server.parser, "parse", datetime.fromisoformat)
+
+    result = server.create_meeting(
+        "Meeting",
+        "Body",
+        start_date="2026-08-20 10:00",
+        end_date="2026-08-20 10:00",
+        ctx=object(),
+    )
+
+    assert result.structured_content["error_code"] == "INVALID_MEETING_TIME"
+    assert calls == []
+
+
+def test_summary_yesterday_bounds_model_input(
+    monkeypatch, load_mcp_server
+):
+    server = load_mcp_server()
+    captured = {}
+    messages = [
+        SimpleNamespace(
+            subject=f"subject-{index}",
+            text_body="x" * 5000,
+            body="",
+            sender=SimpleNamespace(name="Sender"),
+        )
+        for index in range(50)
+    ]
+
+    class SummaryClient:
+        def get_emails(self, *args, **kwargs):
+            captured["query"] = kwargs
+            return messages
+
+    monkeypatch.setattr(
+        server,
+        "get_http_request",
+        lambda: SimpleNamespace(headers={"x-email": "user@example.com"}),
+    )
+    monkeypatch.setattr(
+        server,
+        "initialize_outlook_client",
+        lambda headers: SummaryClient(),
+    )
+    monkeypatch.setattr(
+        server,
+        "call_llm",
+        lambda content, prompt: captured.update(content=content) or "summary",
+    )
+
+    result = server.summary_yesterday(ctx=object())
+
+    assert result.content == "summary_yesterday 执行成功"
+    assert captured["query"]["limit"] == 50
+    assert len(captured["content"]) <= 60000
+
+
+def test_todo_emails_bounds_model_input(
+    monkeypatch, load_mcp_server
+):
+    server = load_mcp_server()
+    captured = {}
+    messages = [
+        SimpleNamespace(
+            subject=f"subject-{index}",
+            text_body="x" * 5000,
+            body="",
+            sender=SimpleNamespace(name="Sender", email_address="sender@example.com"),
+            importance="Normal",
+            flag_status=0,
+        )
+        for index in range(20)
+    ]
+
+    class TodoClient:
+        def get_emails(self, *args, **kwargs):
+            return messages
+
+    monkeypatch.setattr(
+        server,
+        "get_http_request",
+        lambda: SimpleNamespace(headers={"x-email": "user@example.com"}),
+    )
+    monkeypatch.setattr(
+        server,
+        "initialize_outlook_client",
+        lambda headers: TodoClient(),
+    )
+    monkeypatch.setattr(
+        server,
+        "call_llm",
+        lambda content, prompt: captured.update(content=content) or "todo",
+    )
+
+    result = server.todo_emails(ctx=object())
+
+    assert result.content == "todo_emails 执行成功"
+    assert len(captured["content"]) <= 60000
+
+
 def test_draft_routes_to_current_mailbox_client_without_password_header(
     monkeypatch, load_mcp_server
 ):
@@ -148,14 +421,17 @@ def test_draft_routes_to_current_mailbox_client_without_password_header(
         "initialize_outlook_client",
         lambda headers: DraftClient(),
     )
+    monkeypatch.setattr(
+        server,
+        "get_http_request",
+        lambda: SimpleNamespace(headers={"x-email": "user@example.com"}),
+    )
 
     result = server.create_mail_draft(
         "Subject",
         "Body",
         "one@example.com; two@example.com",
-        FakeContext(
-            {"x-lanid": "DOMAIN\\User01", "x-email": "user@example.com"}
-        ),
+        ctx=object(),
     )
 
     assert result.content == "create_mail_draft 执行成功"
@@ -176,14 +452,17 @@ def test_draft_reports_client_save_failure(monkeypatch, load_mcp_server):
         "initialize_outlook_client",
         lambda headers: DraftClient(),
     )
+    monkeypatch.setattr(
+        server,
+        "get_http_request",
+        lambda: SimpleNamespace(headers={"x-email": "user@example.com"}),
+    )
 
     result = server.create_mail_draft(
         "Subject",
         "Body",
         "recipient@example.com",
-        FakeContext(
-            {"x-lanid": "DOMAIN\\User01", "x-email": "user@example.com"}
-        ),
+        ctx=object(),
     )
 
     assert result.content == "create_mail_draft 执行失败"
@@ -207,14 +486,20 @@ def test_meeting_uses_trusted_email_as_current_mailbox_recipient(
         "initialize_outlook_client",
         lambda headers: MeetingClient(),
     )
+    monkeypatch.setattr(
+        server,
+        "get_http_request",
+        lambda: SimpleNamespace(headers={"x-email": "User@Example.com"}),
+    )
+    monkeypatch.setattr(server.parser, "parse", datetime.fromisoformat)
 
     result = server.create_meeting(
         "Meeting",
         "Body",
         "guest@example.com",
-        ctx=FakeContext(
-            {"x-lanid": "DOMAIN\\User01", "x-email": "User@Example.com"}
-        ),
+        start_date="2026-08-20 10:00",
+        end_date="2026-08-20 11:00",
+        ctx=object(),
     )
 
     assert result.content == "create_meeting 执行成功"
@@ -240,15 +525,18 @@ def test_tool_errors_do_not_log_request_or_exception_payload(
         "initialize_outlook_client",
         lambda headers: FailingClient(),
     )
+    monkeypatch.setattr(
+        server,
+        "get_http_request",
+        lambda: SimpleNamespace(headers={"x-email": "user@example.com"}),
+    )
     caplog.set_level(logging.ERROR, logger=server.__name__)
 
     result = server.create_mail_draft(
         sentinels[0],
         sentinels[1],
         "recipient@example.com",
-        FakeContext(
-            {"x-lanid": "DOMAIN\\User01", "x-email": "user@example.com"}
-        ),
+        ctx=object(),
     )
 
     assert result.content == "create_mail_draft 执行失败"

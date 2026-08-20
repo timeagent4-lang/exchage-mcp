@@ -4,7 +4,7 @@
 
 ## 安全边界
 
-- Gateway 先认证用户，并覆盖 x-lanid、x-email。
+- Gateway 先认证用户，并覆盖可信 x-email。
 - MCP 不接收用户 Exchange 密码。
 - 工具参数不能指定 mailbox、LANID、身份邮箱或密码。
 - 服务器固定 Exchange 凭据仅从 .env 读取。
@@ -20,6 +20,8 @@
 5. create_mail_draft
 6. create_meeting
 7. list_meetings
+
+工具失败时仍保留原有“执行失败”文本，并在 structured_content 中返回 `ok=false` 和固定 `error_code`。当前错误码包括 `IDENTITY_MISSING`、`CONFIG_ERROR`、`UPSTREAM_TIMEOUT`、`UPSTREAM_ERROR`、`INVALID_MEETING_TIME`、`EXCHANGE_WRITE_FAILED`，不返回底层异常正文。
 
 ## 从零复现
 
@@ -61,13 +63,13 @@ Linux 使用：
     python -m py_compile config.py outlook_client.py mcp_server.py
     python scripts/verify_reproduction.py
 
-预期：34 项测试通过，三份运行源码编译通过，并输出 REPRODUCTION_OK、TOOL_COUNT=7。
+预期：42 项测试通过，三份运行源码编译通过，并输出 REPRODUCTION_OK、TOOL_COUNT=7。
 
 ### 6. 启动
 
     python mcp_server.py
 
-服务通过 SSE 监听 0.0.0.0:7701。真实调用必须从 Gateway 进入并携带其覆盖后的 x-lanid、x-email。
+服务通过 SSE 监听 0.0.0.0:7701。真实调用必须从 Gateway 进入并携带其覆盖后的 x-email。
 
 ## Docker 复现
 
@@ -76,24 +78,14 @@ Linux 使用：
 
 Docker 只能复现代码和依赖环境；Exchange、Gateway、LLM、DNS、网络授权仍是外部系统前提。
 
-## 可选关注联系人数据库
-
-todo_emails 可以读取关注联系人。设置 DB_FOLLOW_QUERY 和 db_* 配置后启用；不设置时返回空关注人列表，不影响邮件和日程主功能。
-
-DB_FOLLOW_QUERY 必须是单参数查询，参数为当前 x-lanid，并返回 contact_email 字段。例如实际表结构允许时可配置：
-
-    SELECT contact_email FROM approved_contact_table WHERE landid=%s
-
-具体表名和权限以真实数据库为准，不写死在代码中。
-
 ## 外部系统前提
 
 - Python 3.12.13。
 - FastMCP 2.14.7。
 - exchangelib 5.6.0。
 - 固定服务账号已被 Exchange 授予目标用户邮箱的 DELEGATE 权限。
-- Gateway 保证 x-lanid、x-email 来自真实认证结果。
+- Gateway 保证 x-email 来自真实认证结果。
 - Gateway 覆盖客户端伪造的同名请求头。
 - Anthropic-compatible Messages API 可从运行服务器访问。
 
-完整目标与已知条件见 TASK_CONTEXT.md；部署和双用户验证见 docs/真实服务器最小替换与智能体平台验证清单.md。
+完整目标、已知条件和真实双用户验收标准见 TASK_CONTEXT.md。

@@ -15,10 +15,10 @@
 ## 已确认设计
 
 1. 原有 Gateway 已完成用户登录认证。
-2. Gateway 会向后端传 x-lanid、x-email。
+2. Gateway 会向后端传当前登录用户的可信 x-email。
 3. Gateway 必须覆盖客户端伪造的同名请求头。
 4. x-email 是 MCP 唯一目标邮箱。
-5. x-lanid 必须存在，用于确认请求具有完整可信身份。
+5. 用户 LANID 不参与 Exchange 登录或目标邮箱选择，MCP 不再要求 x-lanid。
 6. Exchange/NTLM 登录仍需要账号密码。
 7. 固定服务账号凭据保存在服务器环境，不来自用户请求。
 8. 固定服务账号在 Exchange 侧需要拥有目标邮箱的 DELEGATE 权限。
@@ -44,7 +44,7 @@
 - outlook_client.py：当前用户邮箱 Exchange 客户端。
 - mcp_server.py：7 个 MCP 工具和身份入口。
 - llm/：Anthropic-compatible 模型调用及提示词。
-- utils/mysql.py：可选关注联系人数据库适配。
+- utils/mysql.py：历史数据库适配，当前邮件 MCP 运行链路不使用。
 - requirements.txt：锁定 Python 依赖。
 - .env.example：不含秘密的配置模板。
 - Dockerfile：容器复现入口。

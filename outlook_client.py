@@ -120,7 +120,7 @@ class OutlookClient:
         start_date=None,
         end_date=None,
     ) -> bool:
-        """在当前请求者日历中创建会议草稿。"""
+        """在当前请求者日历中创建会议并向参会人发送邀请。"""
         try:
             attendees = [
                 Attendee(mailbox=Mailbox(email_address=email))
