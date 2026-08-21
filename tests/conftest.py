@@ -81,6 +81,13 @@ def load_mcp_server(monkeypatch):
 
         mysql = types.ModuleType("utils.mysql")
         mysql.MySQLOperations = FakeMySQL
+        lanid_email = types.ModuleType("utils.lanid_email")
+
+        class IdentityResolutionError(PermissionError):
+            pass
+
+        lanid_email.IdentityResolutionError = IdentityResolutionError
+        lanid_email.resolve_email_by_lanid = lambda landid: "user@example.com"
 
         modules = {
             "fastmcp": fastmcp,
@@ -98,6 +105,7 @@ def load_mcp_server(monkeypatch):
             "llm.prompts": llm_prompts,
             "utils": package("utils"),
             "utils.mysql": mysql,
+            "utils.lanid_email": lanid_email,
         }
         for name, value in modules.items():
             monkeypatch.setitem(sys.modules, name, value)

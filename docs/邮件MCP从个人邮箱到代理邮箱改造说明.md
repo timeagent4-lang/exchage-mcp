@@ -1,6 +1,6 @@
 # 邮件 MCP 最终改造说明
 
-更新日期：2026-08-20
+更新日期：2026-08-21
 
 ## 1. 最终目标
 
@@ -9,10 +9,10 @@
 系统继续对外提供最初版本的 7 个个人工具，但 Exchange 登录方式改为：
 
 1. 用户先在智能体平台登录。
-2. Gateway 完成身份认证，并覆盖写入可信 x-email。
+2. Gateway 完成身份认证，并覆盖写入可信 x-lanid。
 3. MCP 只从当前 HTTP 请求读取该字段，不允许模型在工具参数中填写身份或邮箱。
 4. MCP 使用服务器保存的固定 Exchange 服务账号凭据登录。
-5. x-email 是本次请求唯一允许访问的邮箱。
+5. MCP 通过 OA/ESB 查询 x-lanid 唯一对应的邮箱；请求中的 x-email 被忽略。
 6. 每个用户只能管理自己的邮件和日程，无管理员跨邮箱例外。
 
 ## 2. 最终调用链
@@ -21,17 +21,17 @@
         ↓
     Gateway 验证用户身份
         ↓
-    Gateway 覆盖 x-email
+    Gateway 覆盖 x-lanid
         ↓
     FastMCP 读取当前 HTTP 请求上下文
         ↓
-    MCP 校验 x-email 存在
+    MCP 校验 x-lanid 并查询 OA/ESB
         ↓
-    服务器固定 Exchange 凭据 + 可信 x-email
+    服务器固定 Exchange 凭据 + OA 返回的唯一 EmailAdr
         ↓
     Exchange DELEGATE 访问当前用户自己的邮箱
 
-ctx: Context = None 只是 FastMCP 的上下文注入参数。真实 MCP 请求中 FastMCP 会注入 Context；等号后的 None 仅用于直接函数测试。x-email 不作为工具参数，避免模型或调用者自行指定别人的邮箱。
+ctx: Context = None 只是 FastMCP 的上下文注入参数。真实 MCP 请求中 FastMCP 会注入 Context；等号后的 None 仅用于直接函数测试。x-lanid 不作为工具参数，避免模型或调用者自行指定别人的身份。
 
 MCP 信任 Gateway，因此生产环境不能让用户绕过 Gateway 直接访问 7701 端口。Gateway 必须覆盖客户端自带的同名请求头。
 
@@ -63,7 +63,7 @@ MCP 最终只发现以下 7 个工具：
 
 ### 4.1 请求者身份
 
-后台使用 Gateway 提供的 x-email 作为登录用户对应的唯一目标邮箱。用户 LANID 不参与 Exchange 登录或邮箱选择。缺少 x-email 时，MCP 在初始化 Exchange 客户端之前拒绝请求。
+后台使用 Gateway 提供的 x-lanid 查询 OA/ESB。域前缀只在一个规范化函数中去除，OA 返回的唯一 EmailAdr 作为目标邮箱。缺少 x-lanid、联系人不唯一或邮箱无效时，MCP 在初始化 Exchange 客户端之前拒绝请求。
 
 ### 4.2 Exchange 登录凭据
 
@@ -87,14 +87,14 @@ OUTLOOK_ADMIN_ 名称仅为兼容已经部署的环境变量，代码中不再�
 - 删除 from_admin_env、from_env 和代理邮箱白名单；
 - 增加 from_service_env(target_email)；
 - 固定服务凭据只从服务器环境读取；
-- 请求目标只使用经过归一化的可信 x-email；
+- 请求目标只使用 x-lanid 查询得到的有效邮箱；
 - OUTLOOK_ADMIN_EMAIL 不能覆盖请求目标。
 
 ### outlook_client.py
 
 - 删除代理账户缓存和所有跨邮箱方法；
 - 删除管理员草稿、管理员发送和管理员回复方法；
-- 每次只创建一个 Account，目标是当前请求的 x-email；
+- 每次只创建一个 Account，目标是 OA 查询得到的当前用户邮箱；
 - 凭据始终来自服务器固定服务账号；
 - 保留个人邮件、草稿、会议和日程能力；
 - 保留 HTMLBody 延迟导入兼容保护；
@@ -106,7 +106,7 @@ OUTLOOK_ADMIN_ 名称仅为兼容已经部署的环境变量，代码中不再�
 - 删除全部 proxy_、admin_ 和管理员校验代码；
 - 删除密码解密和 x-encrypted-password；
 - 使用 FastMCP 2.14.7 的 get_http_request() 读取真实请求；
-- 直接函数测试时才回退到 ctx.get_http_request()；
+- 不从普通 ctx 对象读取可伪造请求头；
 - 所有 7 个工具统一经过相同身份和邮箱初始化路径；
 - todo_emails 直接整理目标 mailbox 中的邮件，不再查询 LANID 或关注联系人数据库；
 - 工具参数中没有 mailbox、LANID、邮箱身份或密码；
@@ -145,21 +145,21 @@ OUTLOOK_ADMIN_ 名称仅为兼容已经部署的环境变量，代码中不再�
 - 只发现 7 个工具；
 - 所有工具隐藏并正确标注 FastMCP Context；
 - 工具不接受邮箱选择或密码参数；
-- 只使用可信 x-email 即可初始化；
+- 只使用可信 x-lanid 即可查询并初始化；
 - 缺少可信身份时在 Exchange 初始化前拒绝；
-- x-email 决定 Exchange Account 的目标邮箱；
+- OA 返回的唯一 EmailAdr 决定 Exchange Account 的目标邮箱；
 - 固定凭据来自服务器环境；
 - OUTLOOK_ADMIN_EMAIL 不能覆盖请求邮箱；
 - 个人草稿和会议草稿成功/失败状态正确；
 - 敏感请求内容和异常正文不进入日志；
 - 服务仍以 SSE 方式监听 0.0.0.0:7701。
 
-当前本地完整测试为 42 项。真实生产验收还必须通过 Gateway 分别使用两个不同用户验证：
+当前本地完整测试为 59 项。真实生产验收还必须通过 Gateway 分别使用两个不同用户验证：
 
 1. 用户 A 只能看到用户 A 的邮件和日程；
 2. 用户 B 只能看到用户 B 的邮件和日程；
 3. 两人的草稿分别只进入自己的邮箱；
-4. 浏览器伪造 x-email 会被 Gateway 覆盖或拒绝；
+4. 浏览器伪造 x-lanid 会被 Gateway 覆盖或拒绝，伪造 x-email 不生效；
 5. 用户网络不能直接访问 MCP 的 7701 端口；
 6. 请求与日志中没有用户 Exchange 密码。
 

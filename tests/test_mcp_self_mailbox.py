@@ -67,12 +67,20 @@ def test_all_tool_business_arguments_have_schema_types(load_mcp_server):
             assert parameter.annotation is not inspect.Parameter.empty
 
 
-def test_personal_client_uses_trusted_email_without_password_header(
+def test_personal_client_resolves_trusted_lanid_and_ignores_email_header(
     monkeypatch, load_mcp_server
 ):
     server = load_mcp_server()
     captured = {}
     config = object()
+
+    monkeypatch.setattr(
+        server,
+        "resolve_email_by_lanid",
+        lambda landid: captured.update(landid=landid)
+        or "resolved@example.com",
+        raising=False,
+    )
 
     monkeypatch.setattr(
         server.OutlookConfig,
@@ -82,17 +90,25 @@ def test_personal_client_uses_trusted_email_without_password_header(
     )
     monkeypatch.setattr(server, "OutlookClient", lambda value: value)
 
-    result = server.initialize_outlook_client({"x-email": "User@Example.com"})
+    result = server.initialize_outlook_client(
+        {
+            "x-lanid": "DOMAIN\\user01",
+            "x-email": "forged@example.com",
+        }
+    )
 
-    assert captured == {"target_email": "user@example.com"}
+    assert captured == {
+        "landid": "DOMAIN\\user01",
+        "target_email": "resolved@example.com",
+    }
     assert result is config
 
 
 @pytest.mark.parametrize(
     "headers",
-    [{}, {"x-lanid": "DOMAIN\\User01"}],
+    [{}, {"x-email": "forged@example.com"}],
 )
-def test_client_initialization_rejects_missing_trusted_email(
+def test_client_initialization_rejects_missing_trusted_lanid(
     monkeypatch, load_mcp_server, headers
 ):
     server = load_mcp_server()
@@ -103,7 +119,7 @@ def test_client_initialization_rejects_missing_trusted_email(
         raising=False,
     )
 
-    with pytest.raises(PermissionError, match="x-email"):
+    with pytest.raises(PermissionError, match="x-lanid"):
         server.initialize_outlook_client(headers)
 
 
@@ -182,13 +198,37 @@ def test_context_method_is_not_accepted_as_identity_source(
     server = load_mcp_server()
 
     result = server.list_emails(
-        ctx=FakeContext({"x-email": "forged@example.com"})
+        ctx=FakeContext({"x-lanid": "user01"})
     )
 
     assert result.content == "list_emails 执行失败"
     assert result.structured_content == {
         "ok": False,
         "error_code": "IDENTITY_MISSING",
+        "results": None,
+    }
+
+
+def test_identity_lookup_failure_returns_fixed_error_code(
+    monkeypatch, load_mcp_server
+):
+    server = load_mcp_server()
+
+    def fail_lookup(headers):
+        raise server.IdentityResolutionError("sensitive upstream detail")
+
+    monkeypatch.setattr(server, "initialize_outlook_client", fail_lookup)
+    monkeypatch.setattr(
+        server,
+        "get_http_request",
+        lambda: SimpleNamespace(headers={"x-lanid": "user01"}),
+    )
+
+    result = server.list_emails(ctx=object())
+
+    assert result.structured_content == {
+        "ok": False,
+        "error_code": "IDENTITY_LOOKUP_FAILED",
         "results": None,
     }
 
@@ -475,6 +515,8 @@ def test_meeting_uses_trusted_email_as_current_mailbox_recipient(
     calls = []
 
     class MeetingClient:
+        config = SimpleNamespace(email="user@example.com")
+
         def create_meeting_draft(
             self, subject, body, recipients, start_date, end_date
         ):
@@ -489,7 +531,7 @@ def test_meeting_uses_trusted_email_as_current_mailbox_recipient(
     monkeypatch.setattr(
         server,
         "get_http_request",
-        lambda: SimpleNamespace(headers={"x-email": "User@Example.com"}),
+        lambda: SimpleNamespace(headers={"x-lanid": "user01"}),
     )
     monkeypatch.setattr(server.parser, "parse", datetime.fromisoformat)
 

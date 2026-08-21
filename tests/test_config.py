@@ -72,7 +72,7 @@ def test_service_config_rejects_invalid_target_email(monkeypatch, target):
     clear_service_env(monkeypatch)
     set_required_service_env(monkeypatch)
 
-    with pytest.raises(ValueError, match="x-email"):
+    with pytest.raises(ValueError, match="目标邮箱"):
         OutlookConfig.from_service_env(target)
 
 

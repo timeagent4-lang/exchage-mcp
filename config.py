@@ -34,7 +34,7 @@ class OutlookConfig:
         if missing:
             raise ValueError("缺少 Exchange 服务账号配置: " + ", ".join(missing))
         if not email or "@" not in email:
-            raise ValueError("缺少或无效的可信 x-email")
+            raise ValueError("缺少或无效的目标邮箱")
 
         return cls(
             landid=landid.strip(),

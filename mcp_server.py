@@ -14,6 +14,7 @@ from config import OutlookConfig
 from llm.prompts import EMAIL_SUMMARY, EMAIL_TODO, EMAIL_YESTERDAY
 from llm.utils import call_llm, remove_blank_lines
 from outlook_client import OutlookClient
+from utils.lanid_email import IdentityResolutionError, resolve_email_by_lanid
 
 
 load_dotenv()
@@ -52,17 +53,18 @@ def _request_headers(ctx: Context = None) -> Dict[str, str]:
 def initialize_outlook_client(
     headers: Optional[Dict[str, str]] = None,
 ) -> OutlookClient:
-    """用服务器固定凭据连接可信 x-email 指定的当前用户邮箱。"""
+    """用服务器固定凭据连接可信 x-lanid 对应的当前用户邮箱。"""
 
     normalized = {
         str(key).lower(): str(value).strip()
         for key, value in (headers or {}).items()
     }
-    email = normalized.get("x-email", "").lower()
-    if not email:
+    landid = normalized.get("x-lanid", "")
+    if not landid:
         logger.warning("拒绝缺少可信身份的请求")
-        raise PermissionError("缺少可信身份请求头: x-email")
+        raise PermissionError("缺少可信身份请求头: x-lanid")
 
+    email = resolve_email_by_lanid(landid)
     config = OutlookConfig.from_service_env(email)
     return OutlookClient(config)
 
@@ -103,7 +105,9 @@ def _tool_failure(
     if exc is not None:
         _log_tool_error(tool_name, exc)
     if error_code is None:
-        if isinstance(exc, PermissionError):
+        if isinstance(exc, IdentityResolutionError):
+            error_code = "IDENTITY_LOOKUP_FAILED"
+        elif isinstance(exc, PermissionError):
             error_code = "IDENTITY_MISSING"
         elif isinstance(exc, ValueError):
             error_code = "CONFIG_ERROR"
@@ -333,7 +337,7 @@ def create_meeting(
     """在当前登录用户的日历中创建并发送会议邀请。"""
 
     try:
-        outlook_client, headers = _client_and_headers(ctx)
+        outlook_client, _ = _client_and_headers(ctx)
         if not start_date or not str(start_date).strip():
             return _tool_failure(
                 "create_meeting",
@@ -361,7 +365,7 @@ def create_meeting(
                 error_code="INVALID_MEETING_TIME",
             )
 
-        trusted_email = headers["x-email"].lower()
+        trusted_email = outlook_client.config.email.lower()
         recipients = [trusted_email]
         for value in to_emails.split(";"):
             normalized = value.strip().lower()

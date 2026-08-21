@@ -1,6 +1,6 @@
 # 任务目标、已知条件与验收标准
 
-更新日期：2026-08-18
+更新日期：2026-08-21
 
 ## 最终任务目标
 
@@ -15,15 +15,16 @@
 ## 已确认设计
 
 1. 原有 Gateway 已完成用户登录认证。
-2. Gateway 会向后端传当前登录用户的可信 x-email。
+2. Gateway 会向后端传当前登录用户的可信 x-lanid，不保证提供 x-email。
 3. Gateway 必须覆盖客户端伪造的同名请求头。
-4. x-email 是 MCP 唯一目标邮箱。
-5. 用户 LANID 不参与 Exchange 登录或目标邮箱选择，MCP 不再要求 x-lanid。
-6. Exchange/NTLM 登录仍需要账号密码。
-7. 固定服务账号凭据保存在服务器环境，不来自用户请求。
-8. 固定服务账号在 Exchange 侧需要拥有目标邮箱的 DELEGATE 权限。
-9. 最终只保留最初 7 个个人工具。
-10. 中间实现的 proxy_、admin_、白名单和跨邮箱工具全部删除。
+4. MCP 将 x-lanid 传给 OA/ESB 联系人接口，并从唯一结果的 EmailAdr 得到目标邮箱。
+5. x-lanid 若带 DOMAIN\\ 前缀，只在 OA 查询入口去掉前缀；纯 LANID 保持不变。
+6. 客户端传入的 x-email 不参与目标邮箱选择。
+7. Exchange/NTLM 登录仍需要账号密码。
+8. 固定服务账号凭据保存在服务器环境，不来自用户请求。
+9. 固定服务账号在 Exchange 侧需要拥有目标邮箱的 DELEGATE 权限。
+10. 最终只保留最初 7 个个人工具。
+11. 中间实现的 proxy_、admin_、白名单和跨邮箱工具全部删除。
 
 ## 已知真实环境
 
@@ -43,6 +44,7 @@
 - config.py：服务凭据与请求目标配置。
 - outlook_client.py：当前用户邮箱 Exchange 客户端。
 - mcp_server.py：7 个 MCP 工具和身份入口。
+- utils/lanid_email.py：LANID 规范化、OA/ESB 请求和唯一邮箱校验。
 - llm/：Anthropic-compatible 模型调用及提示词。
 - utils/mysql.py：历史数据库适配，当前邮件 MCP 运行链路不使用。
 - requirements.txt：锁定 Python 依赖。
@@ -53,6 +55,8 @@
 ## 历史与参考
 
 archive/initial-photo-version 保存最初照片版三份源码，只用于追溯，不能直接运行，也不能把其中的硬编码默认值复制回生产。
+
+archive/lanid-email-lookup-photo-reconstruction.py 保存本次五张照片还原的 OA 联系人查询代码。照片未展示的真实常量已替换为环境变量占位，该文件不参与生产运行。
 
 开发过程中曾验证 19 工具代理版本，证明 Exchange 代理权限和真实 FastMCP 请求头可用。该版本不满足最终每人只能访问自己邮箱的要求，已被最终 7 工具方案取代。
 
@@ -76,7 +80,8 @@ archive/initial-photo-version 保存最初照片版三份源码，只用于追�
 - 用户 A 只能访问 A 的邮件和日程。
 - 用户 B 只能访问 B 的邮件和日程。
 - A、B 草稿分别只进入自己的邮箱。
-- 伪造 x-email 被 Gateway 覆盖或拒绝。
+- 伪造 x-lanid 被 Gateway 覆盖或拒绝。
+- 伪造 x-email 不影响 OA 查询得到的目标邮箱。
 - 用户网络不能直连 MCP 7701。
 - 日志和请求中没有用户 Exchange 密码。
 
