@@ -88,6 +88,9 @@ def load_mcp_server(monkeypatch):
 
         lanid_email.IdentityResolutionError = IdentityResolutionError
         lanid_email.resolve_email_by_lanid = lambda landid: "user@example.com"
+        lanid_email.resolve_email_by_identity = (
+            lambda landid, user_name: "user@example.com"
+        )
 
         modules = {
             "fastmcp": fastmcp,

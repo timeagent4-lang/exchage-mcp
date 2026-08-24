@@ -159,10 +159,13 @@ def _normalize_email(value: object) -> str:
     return email
 
 
-def resolve_email_by_lanid(landid: str) -> str:
-    """查询唯一联系人邮箱；零条、多条或空邮箱都拒绝。"""
+def resolve_email_by_identity(landid: str, user_name: str) -> str:
+    """查询唯一联系人并校验 LANID、中文姓名和邮箱。"""
 
     normalized_lanid = normalize_lanid(landid)
+    normalized_user_name = str(user_name or "").strip()
+    if not normalized_user_name:
+        raise IdentityResolutionError("中文姓名为空")
     settings = _load_settings()
     url = settings["OA_BASE_URL"].rstrip("/") + settings["OA_PATH"]
     request_body = _build_request_body(normalized_lanid, settings)
@@ -193,4 +196,16 @@ def resolve_email_by_lanid(landid: str) -> str:
     contact = contacts[0]
     if not isinstance(contact, dict):
         raise IdentityResolutionError("LANID 未对应有效邮箱")
+
+    contact_lanid = normalize_lanid(contact.get("LANIDCd1"))
+    if contact_lanid.casefold() != normalized_lanid.casefold():
+        raise IdentityResolutionError("OA 联系人 LANID 不一致")
+
+    contact_user_name = contact.get("ChinNm1")
+    if (
+        not isinstance(contact_user_name, str)
+        or contact_user_name.strip() != normalized_user_name
+    ):
+        raise IdentityResolutionError("OA 联系人中文姓名不一致")
+
     return _normalize_email(contact.get("EmailAdr"))

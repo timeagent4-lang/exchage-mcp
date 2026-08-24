@@ -29,7 +29,7 @@ def test_normalize_lanid_removes_optional_domain_prefix():
     assert module.normalize_lanid("DOMAIN\\user01") == "user01"
 
 
-def test_resolver_sends_lanid_without_domain_and_returns_email(
+def test_resolver_validates_lanid_and_chinese_name_before_returning_email(
     monkeypatch,
 ):
     module = _load_module()
@@ -71,7 +71,10 @@ def test_resolver_sends_lanid_without_domain_and_returns_email(
 
     monkeypatch.setattr(module.requests, "post", post)
 
-    email = module.resolve_email_by_lanid("DOMAIN\\user01")
+    email = module.resolve_email_by_identity(
+        "DOMAIN\\USER01",
+        " 测试用户 ",
+    )
 
     payload = json.loads(captured["data"].decode("utf-8"))
     assert email == "user@example.com"
@@ -82,7 +85,7 @@ def test_resolver_sends_lanid_without_domain_and_returns_email(
     }
     assert payload["Body"] == {
         "EmlNm": "",
-        "LANIDCd": "user01",
+        "LANIDCd": "USER01",
         "Email": "",
         "ChinNm": "",
     }
@@ -92,10 +95,24 @@ def test_resolver_sends_lanid_without_domain_and_returns_email(
     "contacts",
     [
         [],
-        [{"LANIDCd1": "user01", "EmailAdr": ""}],
         [
-            {"LANIDCd1": "user01", "EmailAdr": "one@example.com"},
-            {"LANIDCd1": "user01", "EmailAdr": "two@example.com"},
+            {
+                "LANIDCd1": "user01",
+                "ChinNm1": "测试用户",
+                "EmailAdr": "",
+            }
+        ],
+        [
+            {
+                "LANIDCd1": "user01",
+                "ChinNm1": "测试用户",
+                "EmailAdr": "one@example.com",
+            },
+            {
+                "LANIDCd1": "user01",
+                "ChinNm1": "测试用户",
+                "EmailAdr": "two@example.com",
+            },
         ],
     ],
 )
@@ -120,7 +137,55 @@ def test_resolver_rejects_missing_ambiguous_or_email_less_results(
     )
 
     with pytest.raises(module.IdentityResolutionError):
-        module.resolve_email_by_lanid("user01")
+        module.resolve_email_by_identity("user01", "测试用户")
+
+
+@pytest.mark.parametrize(
+    "contact",
+    [
+        {
+            "LANIDCd1": "other-user",
+            "ChinNm1": "测试用户",
+            "EmailAdr": "user@example.com",
+        },
+        {
+            "LANIDCd1": "user01",
+            "ChinNm1": "其他用户",
+            "EmailAdr": "user@example.com",
+        },
+        {
+            "LANIDCd1": "",
+            "ChinNm1": "测试用户",
+            "EmailAdr": "user@example.com",
+        },
+        {
+            "LANIDCd1": "user01",
+            "ChinNm1": "",
+            "EmailAdr": "user@example.com",
+        },
+    ],
+)
+def test_resolver_rejects_mismatched_or_missing_identity_fields(
+    monkeypatch,
+    contact,
+):
+    module = _load_module()
+    _set_oa_env(monkeypatch)
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"Body": {"CtclnfoArry": [contact]}}
+
+    monkeypatch.setattr(
+        module.requests,
+        "post",
+        lambda *args, **kwargs: Response(),
+    )
+
+    with pytest.raises(module.IdentityResolutionError):
+        module.resolve_email_by_identity("user01", "测试用户")
 
 
 @pytest.mark.parametrize(
@@ -155,6 +220,7 @@ def test_resolver_rejects_malformed_email_values(
                     "CtclnfoArry": [
                         {
                             "LANIDCd1": "user01",
+                            "ChinNm1": "测试用户",
                             "EmailAdr": email_value,
                         }
                     ]
@@ -168,7 +234,7 @@ def test_resolver_rejects_malformed_email_values(
     )
 
     with pytest.raises(module.IdentityResolutionError):
-        module.resolve_email_by_lanid("user01")
+        module.resolve_email_by_identity("user01", "测试用户")
 
 
 def test_resolver_requires_explicit_oa_timeout(monkeypatch):
@@ -177,4 +243,4 @@ def test_resolver_requires_explicit_oa_timeout(monkeypatch):
     monkeypatch.delenv("OA_TIMEOUT")
 
     with pytest.raises(ValueError, match="OA_TIMEOUT"):
-        module.resolve_email_by_lanid("user01")
+        module.resolve_email_by_identity("user01", "测试用户")
