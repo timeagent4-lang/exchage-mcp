@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Change all seven mail MCP tools to expose one top-level `params` object whose required `lanid` field selects the mailbox for that invocation.
+**Goal:** Change all seven mail MCP tools to expose one top-level `params` object whose required `lanid` and Chinese `user_name` fields must both match the unique OA contact before selecting a mailbox.
 
-**Architecture:** Define one Pydantic model per tool, sharing a strict LANID base model, so FastMCP publishes a single object-valued `params` property while retaining nested validation. Remove HTTP-header identity extraction and resolve the mailbox directly from `params.lanid`; keep all existing mail, LLM, draft, meeting, return, and fixed-error behavior unchanged.
+**Architecture:** Define one Pydantic model per tool, sharing a strict identity base model, so FastMCP publishes a single object-valued `params` property while retaining nested validation. Remove HTTP-header identity extraction, query OA by `params.lanid`, validate the returned `LANIDCd1` and Chinese name `ChinNm1` against `params`, and only then accept `EmailAdr`; keep all existing mail, LLM, draft, meeting, return, and fixed-error behavior unchanged.
 
 **Tech Stack:** Python 3.12, FastMCP 2.14.7, Pydantic v2, pytest 9.1.1
 
@@ -14,8 +14,10 @@
 
 - Keep exactly these seven tool names: `list_emails`, `todo_emails`, `summary_yesterday`, `search_mail`, `create_mail_draft`, `create_meeting`, `list_meetings`.
 - Every tool exposes exactly one top-level MCP input property named `params`; injected `ctx` remains excluded from the Schema.
-- Every `params` object requires a non-blank string `lanid` and rejects unknown fields.
-- `params.lanid` is the only identity source; `x-lanid` and `x-email` HTTP headers are not read.
+- Every `params` object requires non-blank strings `lanid` and `user_name` and rejects unknown fields.
+- `params.lanid` and `params.user_name` are the only identity inputs; `x-lanid` and `x-email` HTTP headers are not read.
+- OA must return exactly one contact whose `LANIDCd1` matches normalized LANID and whose trimmed `ChinNm1` exactly matches trimmed `user_name`; otherwise Exchange initialization is forbidden.
+- OAuth and other transport authentication remain disabled in this change.
 - Old flat argument calls are intentionally incompatible.
 - Existing business result shapes and fixed operational error codes remain unchanged.
 - Preserve unrelated untracked files in the original checkout.
@@ -27,13 +29,16 @@
 **Files:**
 - Modify: `tests/test_mcp_self_mailbox.py`
 - Create: `tests/test_real_mcp_schema.py`
+- Modify: `tests/test_lanid_email.py`
 - Modify: `mcp_server.py`
+- Modify: `utils/lanid_email.py`
 
 **Interfaces:**
-- Produces: `LanidParams` with `lanid: str` stripped, non-empty, and `extra="forbid"`.
+- Produces: `IdentityParams` with stripped, non-empty `lanid` and Chinese `user_name`, plus `extra="forbid"`.
 - Produces: `ListEmailsParams`, `TodoEmailsParams`, `SummaryYesterdayParams`, `SearchMailParams`, `CreateMailDraftParams`, `CreateMeetingParams`, `ListMeetingsParams`.
-- Produces: `initialize_outlook_client(landid: str) -> OutlookClient`.
-- Produces: `_client_for_params(params: LanidParams) -> OutlookClient`.
+- Produces: `resolve_email_by_identity(landid: str, user_name: str) -> str` that validates OA `LANIDCd1`, `ChinNm1`, and `EmailAdr`.
+- Produces: `initialize_outlook_client(landid: str, user_name: str) -> OutlookClient`.
+- Produces: `_client_for_params(params: IdentityParams) -> OutlookClient`.
 - Produces: seven tools called as `tool(params=<ToolParams>, ctx=...)`.
 
 - [ ] **Step 1: Write failing contract and behavior tests**
@@ -75,7 +80,7 @@ async def main():
         properties = tool.parameters["properties"]
         assert set(properties) == {"params"}
         assert properties["params"]["type"] == "object"
-        assert "lanid" in properties["params"]["required"]
+        assert set(properties["params"]["required"]) >= {"lanid", "user_name"}
 
 asyncio.run(main())
 """
@@ -92,30 +97,42 @@ Import `ValidationError` from Pydantic in the test module and add model-validati
 
 ```python
 with pytest.raises(ValidationError):
-    server.ListEmailsParams(lanid="   ")
+    server.ListEmailsParams(lanid="   ", user_name="张三")
 
-params = server.SearchMailParams(lanid=" user01 ", query="Project")
+params = server.SearchMailParams(
+    lanid=" user01 ",
+    user_name=" 张三 ",
+    query="Project",
+)
 assert params.lanid == "user01"
+assert params.user_name == "张三"
 assert params.limit == 10
 ```
+
+In `tests/test_lanid_email.py`, add OA boundary tests with literal contacts covering: matching `LANIDCd1` and `ChinNm1` returns normalized `EmailAdr`; mismatched LANID, mismatched Chinese name, missing identity fields, zero contacts, and multiple contacts each raise `IdentityResolutionError`.
 
 Change direct behavior calls to construct the correct model, for example:
 
 ```python
 result = server.search_mail(
-    server.SearchMailParams(lanid="user01", query="Project", limit=5),
+    server.SearchMailParams(
+        lanid="user01",
+        user_name="张三",
+        query="Project",
+        limit=5,
+    ),
     ctx=object(),
 )
 ```
 
-Add a two-LANID test that calls `list_emails` twice and asserts the initializer receives `user01` and `user02` in order. Update draft and meeting tests to pass subject, body, recipients, and times through their nested models. Change identity-lookup failure tests so the patched initializer accepts a string LANID.
+Add a two-identity test that calls `list_emails` twice and asserts the initializer receives `("user01", "张三")` and `("user02", "李四")` in order. Update draft and meeting tests to pass identity, subject, body, recipients, and times through their nested models. Change identity-lookup failure tests so the patched initializer accepts LANID plus Chinese name.
 
 - [ ] **Step 2: Run the complete target test file and verify RED**
 
 Run:
 
 ```powershell
-& 'C:\Users\Administrator\Documents\ChatGPT\邮件mcp开发\.venv\Scripts\python.exe' -m pytest tests/test_mcp_self_mailbox.py -q
+& 'C:\Users\Administrator\Documents\ChatGPT\邮件mcp开发\.venv\Scripts\python.exe' -m pytest tests/test_mcp_self_mailbox.py tests/test_lanid_email.py tests/test_real_mcp_schema.py -q
 ```
 
 Expected: FAIL because the seven parameter models do not exist and the registered tools still expose flat arguments/header identity.
@@ -125,24 +142,25 @@ Expected: FAIL because the seven parameter models do not exist and the registere
 Import `BaseModel`, `ConfigDict`, and `Field` from Pydantic. Define the exact models:
 
 ```python
-class LanidParams(BaseModel):
+class IdentityParams(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     lanid: str = Field(min_length=1)
+    user_name: str = Field(min_length=1)
 
-class ListEmailsParams(LanidParams):
+class ListEmailsParams(IdentityParams):
     pass
 
-class TodoEmailsParams(LanidParams):
+class TodoEmailsParams(IdentityParams):
     pass
 
-class SummaryYesterdayParams(LanidParams):
+class SummaryYesterdayParams(IdentityParams):
     unread_only: bool = False
 
-class SearchMailParams(LanidParams):
+class SearchMailParams(IdentityParams):
     query: str
     limit: int = 10
 
-class CreateMailDraftParams(LanidParams):
+class CreateMailDraftParams(IdentityParams):
     subject: str
     body: str
     to_emails: str = ""
@@ -151,23 +169,26 @@ class CreateMeetingParams(CreateMailDraftParams):
     start_date: str
     end_date: Optional[str] = None
 
-class ListMeetingsParams(LanidParams):
+class ListMeetingsParams(IdentityParams):
     num_days: int = 10
 ```
 
-Change identity helpers to:
+In `utils/lanid_email.py`, replace the email-only resolver with `resolve_email_by_identity(landid, user_name)`. Query by normalized LANID, require exactly one contact, compare `normalize_lanid(contact["LANIDCd1"]).casefold()` with the normalized request LANID using `casefold()`, compare `str(contact["ChinNm1"]).strip()` with the trimmed request `user_name`, and only then normalize and return `EmailAdr`.
+
+Change server identity helpers to:
 
 ```python
-def initialize_outlook_client(landid: str) -> OutlookClient:
+def initialize_outlook_client(landid: str, user_name: str) -> OutlookClient:
     normalized_lanid = str(landid or "").strip()
-    if not normalized_lanid:
-        raise PermissionError("缺少 LANID 工具参数")
-    email = resolve_email_by_lanid(normalized_lanid)
+    normalized_user_name = str(user_name or "").strip()
+    if not normalized_lanid or not normalized_user_name:
+        raise PermissionError("缺少 LANID 或中文姓名工具参数")
+    email = resolve_email_by_identity(normalized_lanid, normalized_user_name)
     config = OutlookConfig.from_service_env(email)
     return OutlookClient(config)
 
-def _client_for_params(params: LanidParams) -> OutlookClient:
-    return initialize_outlook_client(params.lanid)
+def _client_for_params(params: IdentityParams) -> OutlookClient:
+    return initialize_outlook_client(params.lanid, params.user_name)
 ```
 
 Remove `get_http_request` and `_request_headers`. Change every tool signature to one typed `params` plus excluded `ctx`, call `_client_for_params(params)`, and replace flat reads with `params.<field>`. Keep all result-building and external-service calls unchanged.
@@ -179,7 +200,7 @@ Run the same pytest command. Expected: every test in `tests/test_mcp_self_mailbo
 - [ ] **Step 5: Commit the complete interface migration**
 
 ```bash
-git add mcp_server.py tests/test_mcp_self_mailbox.py tests/test_real_mcp_schema.py
+git add mcp_server.py utils/lanid_email.py tests/test_mcp_self_mailbox.py tests/test_lanid_email.py tests/test_real_mcp_schema.py
 git commit -m "feat: accept LANID in nested tool params"
 ```
 
@@ -208,8 +229,9 @@ if set(properties) != {"params"}:
 params_schema = properties["params"]
 if params_schema.get("type") != "object":
     raise RuntimeError(f"{name}.params must be an object")
-if "lanid" not in params_schema.get("required", []):
-    raise RuntimeError(f"{name}.params must require lanid")
+required = set(params_schema.get("required", []))
+if not {"lanid", "user_name"}.issubset(required):
+    raise RuntimeError(f"{name}.params must require lanid and user_name")
 ```
 
 - [ ] **Step 2: Rewrite identity documentation**
@@ -222,6 +244,7 @@ Rewrite README and TASK_CONTEXT so the documented call shape is:
   "arguments": {
     "params": {
       "lanid": "test-user01",
+      "user_name": "张三",
       "query": "项目验收",
       "limit": 10
     }
@@ -229,7 +252,7 @@ Rewrite README and TASK_CONTEXT so the documented call shape is:
 }
 ```
 
-Remove claims that Gateway header injection is the active identity path. State explicitly that this mode trusts caller-supplied `params.lanid`, resolves it through OA/ESB, and must not be exposed to untrusted production clients without an authentication layer.
+Remove claims that Gateway header injection is the active identity path. State explicitly that this mode accepts caller-supplied `params.lanid` and `params.user_name`, validates both against OA/ESB `LANIDCd1` and `ChinNm1`, and must not be exposed to untrusted production clients without an authentication layer.
 
 - [ ] **Step 3: Run Schema verification, docs scan, and the complete suite**
 
