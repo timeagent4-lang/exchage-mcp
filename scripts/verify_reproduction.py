@@ -31,6 +31,33 @@ FORBIDDEN_ARGUMENTS = {
 }
 
 
+def _verify_tool_schemas(tools) -> None:
+    for name, tool in tools.items():
+        parameters = tool.parameters
+        properties = parameters.get("properties", {})
+        if set(properties) != {"params"}:
+            raise RuntimeError(
+                f"{name} top-level properties must be only params: "
+                f"{sorted(properties)}"
+            )
+        if parameters.get("required") != ["params"]:
+            raise RuntimeError(f"{name} must require params")
+
+        params_schema = properties["params"]
+        params_properties = params_schema.get("properties", {})
+        required = set(params_schema.get("required", []))
+        if not {"lanid", "name"}.issubset(required):
+            raise RuntimeError(
+                f"{name} must require params.lanid and params.name"
+            )
+
+        leaked = FORBIDDEN_ARGUMENTS & set(params_properties)
+        if leaked:
+            raise RuntimeError(
+                f"{name} exposes forbidden nested parameters: {sorted(leaked)}"
+            )
+
+
 async def verify() -> None:
     tools = await mcp_server.mcp.get_tools()
     actual_tools = set(tools)
@@ -40,11 +67,7 @@ async def verify() -> None:
             f"actual={sorted(actual_tools)}"
         )
 
-    for name, tool in tools.items():
-        properties = set(tool.parameters.get("properties", {}))
-        leaked = properties & FORBIDDEN_ARGUMENTS
-        if leaked:
-            raise RuntimeError(f"{name} exposes forbidden arguments: {sorted(leaked)}")
+    _verify_tool_schemas(tools)
 
     print("REPRODUCTION_OK")
     print("TOOL_COUNT=7")

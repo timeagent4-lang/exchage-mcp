@@ -29,7 +29,7 @@ def test_normalize_lanid_removes_optional_domain_prefix():
     assert module.normalize_lanid("DOMAIN\\user01") == "user01"
 
 
-def test_resolver_sends_lanid_without_domain_and_returns_email(
+def test_resolver_sends_only_lanid_and_returns_verified_identity(
     monkeypatch,
 ):
     module = _load_module()
@@ -71,10 +71,18 @@ def test_resolver_sends_lanid_without_domain_and_returns_email(
 
     monkeypatch.setattr(module.requests, "post", post)
 
-    email = module.resolve_email_by_lanid("DOMAIN\\user01")
+    identity = module.resolve_identity_by_lanid(
+        "DOMAIN\\user01",
+        " 测试用户 ",
+    )
 
     payload = json.loads(captured["data"].decode("utf-8"))
-    assert email == "user@example.com"
+    assert identity == module.ResolvedIdentity(
+        lanid="user01",
+        requested_name="测试用户",
+        oa_name="测试用户",
+        email="user@example.com",
+    )
     assert captured["url"] == "http://oa.example.internal/contact/search"
     assert captured["timeout"] == 30
     assert captured["headers"] == {
@@ -92,10 +100,24 @@ def test_resolver_sends_lanid_without_domain_and_returns_email(
     "contacts",
     [
         [],
-        [{"LANIDCd1": "user01", "EmailAdr": ""}],
         [
-            {"LANIDCd1": "user01", "EmailAdr": "one@example.com"},
-            {"LANIDCd1": "user01", "EmailAdr": "two@example.com"},
+            {
+                "LANIDCd1": "user01",
+                "ChinNm1": "测试用户",
+                "EmailAdr": "",
+            }
+        ],
+        [
+            {
+                "LANIDCd1": "user01",
+                "ChinNm1": "测试用户",
+                "EmailAdr": "one@example.com",
+            },
+            {
+                "LANIDCd1": "user01",
+                "ChinNm1": "测试用户",
+                "EmailAdr": "two@example.com",
+            },
         ],
     ],
 )
@@ -120,7 +142,41 @@ def test_resolver_rejects_missing_ambiguous_or_email_less_results(
     )
 
     with pytest.raises(module.IdentityResolutionError):
-        module.resolve_email_by_lanid("user01")
+        module.resolve_identity_by_lanid("user01", "测试用户")
+
+
+@pytest.mark.parametrize("oa_name", [None, "", [], "李四"])
+def test_resolver_rejects_missing_invalid_or_mismatched_name(
+    monkeypatch,
+    oa_name,
+):
+    module = _load_module()
+    _set_oa_env(monkeypatch)
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {
+                "Body": {
+                    "CtclnfoArry": [
+                        {
+                            "LANIDCd1": "user01",
+                            "ChinNm1": oa_name,
+                            "EmailAdr": "user@example.com",
+                        }
+                    ]
+                }
+            }
+
+    monkeypatch.setattr(
+        module.requests,
+        "post",
+        lambda *args, **kwargs: Response(),
+    )
+
+    with pytest.raises(module.IdentityNameMismatchError):
+        module.resolve_identity_by_lanid("user01", "张三")
 
 
 @pytest.mark.parametrize(
@@ -155,6 +211,7 @@ def test_resolver_rejects_malformed_email_values(
                     "CtclnfoArry": [
                         {
                             "LANIDCd1": "user01",
+                            "ChinNm1": "测试用户",
                             "EmailAdr": email_value,
                         }
                     ]
@@ -168,7 +225,7 @@ def test_resolver_rejects_malformed_email_values(
     )
 
     with pytest.raises(module.IdentityResolutionError):
-        module.resolve_email_by_lanid("user01")
+        module.resolve_identity_by_lanid("user01", "测试用户")
 
 
 def test_resolver_requires_explicit_oa_timeout(monkeypatch):
@@ -177,4 +234,4 @@ def test_resolver_requires_explicit_oa_timeout(monkeypatch):
     monkeypatch.delenv("OA_TIMEOUT")
 
     with pytest.raises(ValueError, match="OA_TIMEOUT"):
-        module.resolve_email_by_lanid("user01")
+        module.resolve_identity_by_lanid("user01", "测试用户")

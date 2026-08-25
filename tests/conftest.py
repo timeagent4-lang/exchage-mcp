@@ -18,6 +18,10 @@ class FakeFastMCP:
     def __init__(self, name):
         self.name = name
         self.registered_tools = {}
+        self.middlewares = []
+
+    def add_middleware(self, middleware):
+        self.middlewares.append(middleware)
 
     def tool(self, *args, **options):
         def decorate(function):
@@ -47,8 +51,12 @@ def load_mcp_server(monkeypatch):
         fastmcp.FastMCP = FakeFastMCP
         fastmcp.Context = object
 
-        dependencies = types.ModuleType("fastmcp.server.dependencies")
-        dependencies.get_http_request = lambda: None
+        middleware = types.ModuleType("fastmcp.server.middleware")
+
+        class Middleware:
+            pass
+
+        middleware.Middleware = Middleware
         tool_module = types.ModuleType("fastmcp.tools.tool")
         tool_module.ToolResult = FakeToolResult
         prompt_module = types.ModuleType("fastmcp.prompts.prompt")
@@ -86,13 +94,48 @@ def load_mcp_server(monkeypatch):
         class IdentityResolutionError(PermissionError):
             pass
 
+        class IdentityNameMismatchError(IdentityResolutionError):
+            pass
+
+        class ResolvedIdentity:
+            def __init__(self, lanid, requested_name, oa_name, email):
+                self.lanid = lanid
+                self.requested_name = requested_name
+                self.oa_name = oa_name
+                self.email = email
+
         lanid_email.IdentityResolutionError = IdentityResolutionError
-        lanid_email.resolve_email_by_lanid = lambda landid: "user@example.com"
+        lanid_email.IdentityNameMismatchError = IdentityNameMismatchError
+        lanid_email.ResolvedIdentity = ResolvedIdentity
+        lanid_email.resolve_identity_by_lanid = (
+            lambda landid, expected_name: ResolvedIdentity(
+                lanid=landid,
+                requested_name=expected_name,
+                oa_name=expected_name,
+                email="user@example.com",
+            )
+        )
+
+        audit = types.ModuleType("utils.audit")
+        audit.AUDIT_IDENTITY_STATE_KEY = "mail_mcp.identity_assurance"
+
+        class ToolAuditMiddleware:
+            def __init__(self):
+                self.logger = object()
+
+        audit.ToolAuditMiddleware = ToolAuditMiddleware
+        audit.install_tool_audit_fallback = (
+            lambda fastmcp, middleware: setattr(
+                fastmcp,
+                "audit_fallback",
+                middleware,
+            )
+        )
 
         modules = {
             "fastmcp": fastmcp,
             "fastmcp.server": package("fastmcp.server"),
-            "fastmcp.server.dependencies": dependencies,
+            "fastmcp.server.middleware": middleware,
             "fastmcp.tools": package("fastmcp.tools"),
             "fastmcp.tools.tool": tool_module,
             "fastmcp.prompts": package("fastmcp.prompts"),
@@ -105,6 +148,7 @@ def load_mcp_server(monkeypatch):
             "llm.prompts": llm_prompts,
             "utils": package("utils"),
             "utils.mysql": mysql,
+            "utils.audit": audit,
             "utils.lanid_email": lanid_email,
         }
         for name, value in modules.items():
@@ -114,4 +158,5 @@ def load_mcp_server(monkeypatch):
         FakeFastMCP.runs.clear()
         return importlib.import_module("mcp_server")
 
-    return load
+    yield load
+    sys.modules.pop("mcp_server", None)

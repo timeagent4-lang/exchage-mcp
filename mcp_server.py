@@ -1,20 +1,39 @@
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Optional
+from typing import Optional
 from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
 from dateutil import parser
 from dotenv import load_dotenv
 from fastmcp import Context, FastMCP
-from fastmcp.server.dependencies import get_http_request
 from fastmcp.tools.tool import ToolResult
 
 from config import OutlookConfig
 from llm.prompts import EMAIL_SUMMARY, EMAIL_TODO, EMAIL_YESTERDAY
 from llm.utils import call_llm, remove_blank_lines
 from outlook_client import OutlookClient
-from utils.lanid_email import IdentityResolutionError, resolve_email_by_lanid
+from tool_params import (
+    CreateMailDraftParams,
+    CreateMeetingParams,
+    ListEmailsParams,
+    ListMeetingsParams,
+    RequesterParams,
+    SearchMailParams,
+    SummaryYesterdayParams,
+    TodoEmailsParams,
+)
+from utils.audit import (
+    AUDIT_IDENTITY_STATE_KEY,
+    ToolAuditMiddleware,
+    install_tool_audit_fallback,
+)
+from utils.lanid_email import (
+    IdentityNameMismatchError,
+    IdentityResolutionError,
+    ResolvedIdentity,
+    resolve_identity_by_lanid,
+)
 
 
 load_dotenv()
@@ -27,6 +46,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 mcp = FastMCP("OutlookMailServer")
+tool_audit = ToolAuditMiddleware()
+mcp.add_middleware(tool_audit)
+install_tool_audit_fallback(mcp, tool_audit)
 
 LOCAL_TIMEZONE = ZoneInfo("Asia/Shanghai")
 LLM_EMAIL_LIMIT = 50
@@ -34,44 +56,29 @@ LLM_BODY_LIMIT = 2000
 LLM_INPUT_LIMIT = 60000
 
 
-def _request_headers(ctx: Context = None) -> Dict[str, str]:
-    """读取 Gateway 注入的当前请求头，并统一键名。"""
-
-    request = None
-    try:
-        request = get_http_request()
-    except (LookupError, RuntimeError):
-        pass
-
-    raw_headers = getattr(request, "headers", {}) if request is not None else {}
-    return {
-        str(key).lower(): str(value).strip()
-        for key, value in raw_headers.items()
-    }
+def _set_identity_assurance(ctx: Context, value: str) -> None:
+    if ctx is not None:
+        ctx.set_state(AUDIT_IDENTITY_STATE_KEY, value)
 
 
 def initialize_outlook_client(
-    headers: Optional[Dict[str, str]] = None,
+    params: RequesterParams,
+    ctx: Context = None,
 ) -> OutlookClient:
-    """用服务器固定凭据连接可信 x-lanid 对应的当前用户邮箱。"""
+    """经 OA 校验显式 LANID/姓名后连接同一记录中的邮箱。"""
 
-    normalized = {
-        str(key).lower(): str(value).strip()
-        for key, value in (headers or {}).items()
-    }
-    landid = normalized.get("x-lanid", "")
-    if not landid:
-        logger.warning("拒绝缺少可信身份的请求")
-        raise PermissionError("缺少可信身份请求头: x-lanid")
+    try:
+        identity = resolve_identity_by_lanid(params.lanid, params.name)
+    except IdentityNameMismatchError:
+        _set_identity_assurance(ctx, "oa_name_mismatch")
+        raise
+    except IdentityResolutionError:
+        _set_identity_assurance(ctx, "oa_lookup_failed")
+        raise
 
-    email = resolve_email_by_lanid(landid)
-    config = OutlookConfig.from_service_env(email)
+    _set_identity_assurance(ctx, "oa_name_match")
+    config = OutlookConfig.from_service_env(identity.email)
     return OutlookClient(config)
-
-
-def _client_and_headers(ctx: Context = None):
-    headers = _request_headers(ctx)
-    return initialize_outlook_client(headers), headers
 
 
 def _email_text(email, limit: int = 5000) -> str:
@@ -105,10 +112,10 @@ def _tool_failure(
     if exc is not None:
         _log_tool_error(tool_name, exc)
     if error_code is None:
-        if isinstance(exc, IdentityResolutionError):
+        if isinstance(exc, IdentityNameMismatchError):
+            error_code = "IDENTITY_NAME_MISMATCH"
+        elif isinstance(exc, IdentityResolutionError):
             error_code = "IDENTITY_LOOKUP_FAILED"
-        elif isinstance(exc, PermissionError):
-            error_code = "IDENTITY_MISSING"
         elif isinstance(exc, ValueError):
             error_code = "CONFIG_ERROR"
         elif exc is not None and "timeout" in exc.__class__.__name__.lower():
@@ -138,11 +145,14 @@ def _bounded_llm_input(rows) -> str:
 
 
 @mcp.tool(name="list_emails", exclude_args=["ctx"])
-def list_emails(ctx: Context = None) -> ToolResult:
+def list_emails(
+    params: ListEmailsParams,
+    ctx: Context = None,
+) -> ToolResult:
     """查看当前登录用户最近七天的邮件。"""
 
     try:
-        outlook_client, _ = _client_and_headers(ctx)
+        outlook_client = initialize_outlook_client(params, ctx)
         tz = LOCAL_TIMEZONE
         end_date = datetime.now(tz)
         start_date = end_date - timedelta(days=7)
@@ -173,11 +183,14 @@ def list_emails(ctx: Context = None) -> ToolResult:
 
 
 @mcp.tool(name="todo_emails", exclude_args=["ctx"])
-def todo_emails(ctx: Context = None) -> ToolResult:
+def todo_emails(
+    params: TodoEmailsParams,
+    ctx: Context = None,
+) -> ToolResult:
     """从当前登录用户的邮件中提取待办事项。"""
 
     try:
-        outlook_client, _ = _client_and_headers(ctx)
+        outlook_client = initialize_outlook_client(params, ctx)
 
         tz = LOCAL_TIMEZONE
         end_date = datetime.now(tz)
@@ -214,13 +227,13 @@ def todo_emails(ctx: Context = None) -> ToolResult:
 
 @mcp.tool(name="summary_yesterday", exclude_args=["ctx"])
 def summary_yesterday(
-    unread_only: bool = False,
+    params: SummaryYesterdayParams,
     ctx: Context = None,
 ) -> ToolResult:
     """总结当前登录用户最近一天的邮件。"""
 
     try:
-        outlook_client, _ = _client_and_headers(ctx)
+        outlook_client = initialize_outlook_client(params, ctx)
         tz = LOCAL_TIMEZONE
         end_date = datetime.now(tz)
         start_date = end_date - timedelta(days=1)
@@ -228,7 +241,7 @@ def summary_yesterday(
             start_date=start_date,
             end_date=end_date,
             limit=LLM_EMAIL_LIMIT,
-            unread_only=unread_only,
+            unread_only=params.unread_only,
         )
 
         rows = ["序号|邮件主题|邮件正文|发件人"]
@@ -252,15 +265,14 @@ def summary_yesterday(
 
 @mcp.tool(name="search_mail", exclude_args=["ctx"])
 def search_mail(
-    query: str,
-    limit: int = 10,
+    params: SearchMailParams,
     ctx: Context = None,
 ) -> ToolResult:
     """搜索当前登录用户的收件箱。"""
 
     try:
-        outlook_client, _ = _client_and_headers(ctx)
-        emails = outlook_client.search(query, limit=limit)
+        outlook_client = initialize_outlook_client(params, ctx)
+        emails = outlook_client.search(params.query, limit=params.limit)
         result = []
         for email in emails:
             received = getattr(email, "datetime_received", None)
@@ -283,23 +295,21 @@ def search_mail(
 
 @mcp.tool(name="create_mail_draft", exclude_args=["ctx"])
 def create_mail_draft(
-    subject: str,
-    body: str,
-    to_emails: str = "",
+    params: CreateMailDraftParams,
     ctx: Context = None,
 ) -> ToolResult:
     """在当前登录用户的邮箱中创建邮件草稿。"""
 
     try:
-        outlook_client, _ = _client_and_headers(ctx)
+        outlook_client = initialize_outlook_client(params, ctx)
         recipients = [
             value.strip()
-            for value in to_emails.split(";")
+            for value in params.to_emails.split(";")
             if value.strip()
         ]
         success = outlook_client.create_email_draft(
-            subject,
-            body,
+            params.subject,
+            params.body,
             recipients,
         )
         if success is not True:
@@ -327,30 +337,26 @@ def _parse_meeting_time(
 
 @mcp.tool(name="create_meeting", exclude_args=["ctx"])
 def create_meeting(
-    subject: str,
-    body: str,
-    to_emails: str = "",
-    start_date: Optional[str] = None,
-    end_date: Optional[str] = None,
+    params: CreateMeetingParams,
     ctx: Context = None,
 ) -> ToolResult:
     """在当前登录用户的日历中创建并发送会议邀请。"""
 
     try:
-        outlook_client, _ = _client_and_headers(ctx)
-        if not start_date or not str(start_date).strip():
+        outlook_client = initialize_outlook_client(params, ctx)
+        if not params.start_date or not str(params.start_date).strip():
             return _tool_failure(
                 "create_meeting",
                 error_code="INVALID_MEETING_TIME",
             )
         try:
             actual_start = _parse_meeting_time(
-                start_date,
+                params.start_date,
                 datetime.now(LOCAL_TIMEZONE),
                 LOCAL_TIMEZONE,
             )
             actual_end = _parse_meeting_time(
-                end_date,
+                params.end_date,
                 actual_start + timedelta(hours=1),
                 LOCAL_TIMEZONE,
             )
@@ -367,14 +373,14 @@ def create_meeting(
 
         trusted_email = outlook_client.config.email.lower()
         recipients = [trusted_email]
-        for value in to_emails.split(";"):
+        for value in params.to_emails.split(";"):
             normalized = value.strip().lower()
             if normalized and normalized not in recipients:
                 recipients.append(normalized)
 
         success = outlook_client.create_meeting_draft(
-            subject,
-            body,
+            params.subject,
+            params.body,
             recipients,
             actual_start,
             actual_end,
@@ -391,16 +397,16 @@ def create_meeting(
 
 @mcp.tool(name="list_meetings", exclude_args=["ctx"])
 def list_meetings(
-    num_days: int = 10,
+    params: ListMeetingsParams,
     ctx: Context = None,
 ) -> ToolResult:
     """列出当前登录用户的会议日程。"""
 
     try:
-        outlook_client, _ = _client_and_headers(ctx)
+        outlook_client = initialize_outlook_client(params, ctx)
         tz = LOCAL_TIMEZONE
         start_date = datetime.now(tz)
-        end_date = start_date + timedelta(days=num_days)
+        end_date = start_date + timedelta(days=params.num_days)
         meetings = outlook_client.get_meeting(start_date, end_date, 10)
 
         result = []

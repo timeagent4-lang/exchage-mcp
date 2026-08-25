@@ -1,10 +1,11 @@
-"""通过 OA/ESB 联系人接口把可信 LANID 解析为邮箱。"""
+"""通过 OA/ESB 联系人接口校验请求者姓名并解析邮箱。"""
 
 import itertools
 import json
 import os
 import random
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict
 
@@ -24,6 +25,18 @@ _DOMAIN_LABEL_PATTERN = re.compile(r"^[A-Za-z0-9-]+$")
 
 class IdentityResolutionError(PermissionError):
     """LANID 无法唯一解析为有效邮箱。"""
+
+
+class IdentityNameMismatchError(IdentityResolutionError):
+    """显式姓名与 OA 联系人姓名不一致。"""
+
+
+@dataclass(frozen=True)
+class ResolvedIdentity:
+    lanid: str
+    requested_name: str
+    oa_name: str
+    email: str
 
 
 class OAServiceError(RuntimeError):
@@ -159,10 +172,32 @@ def _normalize_email(value: object) -> str:
     return email
 
 
-def resolve_email_by_lanid(landid: str) -> str:
-    """查询唯一联系人邮箱；零条、多条或空邮箱都拒绝。"""
+def _normalize_expected_name(value: object) -> str:
+    if not isinstance(value, str):
+        raise IdentityNameMismatchError("请求者姓名无效")
+    normalized = value.strip()
+    if not normalized:
+        raise IdentityNameMismatchError("请求者姓名无效")
+    return normalized
+
+
+def _normalize_oa_name(value: object) -> str:
+    if not isinstance(value, str):
+        raise IdentityNameMismatchError("OA 联系人姓名无效")
+    normalized = value.strip()
+    if not normalized:
+        raise IdentityNameMismatchError("OA 联系人姓名无效")
+    return normalized
+
+
+def resolve_identity_by_lanid(
+    landid: str,
+    expected_name: str,
+) -> ResolvedIdentity:
+    """仅按 LANID 查询 OA，并校验唯一联系人的姓名和邮箱。"""
 
     normalized_lanid = normalize_lanid(landid)
+    normalized_expected_name = _normalize_expected_name(expected_name)
     settings = _load_settings()
     url = settings["OA_BASE_URL"].rstrip("/") + settings["OA_PATH"]
     request_body = _build_request_body(normalized_lanid, settings)
@@ -192,5 +227,15 @@ def resolve_email_by_lanid(landid: str) -> str:
 
     contact = contacts[0]
     if not isinstance(contact, dict):
-        raise IdentityResolutionError("LANID 未对应有效邮箱")
-    return _normalize_email(contact.get("EmailAdr"))
+        raise IdentityResolutionError("LANID 未对应有效联系人")
+
+    oa_name = _normalize_oa_name(contact.get("ChinNm1"))
+    if oa_name != normalized_expected_name:
+        raise IdentityNameMismatchError("请求者姓名与 OA 联系人不一致")
+
+    return ResolvedIdentity(
+        lanid=normalized_lanid,
+        requested_name=normalized_expected_name,
+        oa_name=oa_name,
+        email=_normalize_email(contact.get("EmailAdr")),
+    )
