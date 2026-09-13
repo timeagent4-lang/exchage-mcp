@@ -24,6 +24,7 @@ def bare_client():
     client = object.__new__(OutlookClient)
     client.config = personal_config()
     client.account = SimpleNamespace(drafts=object(), calendar=object())
+    client.get_calendar = lambda: client.account.calendar
     return client
 
 

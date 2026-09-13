@@ -9,13 +9,26 @@ import pytest
 
 
 EXPECTED_TOOLS = {
-    "list_emails",
-    "todo_emails",
-    "summary_yesterday",
-    "search_mail",
+    "cancel_event",
     "create_mail_draft",
     "create_meeting",
+    "delete_draft",
+    "delete_messages",
+    "get_attachment",
+    "get_event",
+    "get_mailbox_overview",
+    "get_message",
+    "get_thread",
+    "list_emails",
+    "list_folders",
     "list_meetings",
+    "move_messages",
+    "respond_to_event",
+    "search_mail",
+    "send_draft",
+    "update_draft",
+    "update_event",
+    "update_messages",
 }
 
 
@@ -35,7 +48,7 @@ class FakeContext:
         return self.state.get(key)
 
 
-def test_discovery_exposes_only_original_personal_tools(load_mcp_server):
+def test_discovery_exposes_approved_personal_tools(load_mcp_server):
     server = load_mcp_server()
 
     assert set(server.mcp.registered_tools) == EXPECTED_TOOLS
@@ -140,46 +153,6 @@ def test_name_mismatch_rejects_before_exchange_initialization(
     assert ctx.get_state(server.AUDIT_IDENTITY_STATE_KEY) == "oa_name_mismatch"
 
 
-def test_todo_emails_uses_verified_mailbox_contents(
-    monkeypatch, load_mcp_server
-):
-    server = load_mcp_server()
-    captured = {}
-    email = SimpleNamespace(
-        subject="Action required",
-        text_body="Please confirm by Friday.",
-        body="",
-        sender=SimpleNamespace(name="Sender", email_address="sender@example.com"),
-        importance="High",
-        flag_status=2,
-        to_recipients=None,
-    )
-
-    class TodoClient:
-        def get_emails(self, *args, **kwargs):
-            return [email]
-
-    monkeypatch.setattr(
-        server,
-        "initialize_outlook_client",
-        lambda params, ctx=None: TodoClient(),
-    )
-    monkeypatch.setattr(
-        server,
-        "call_llm",
-        lambda content, prompt: captured.update(content=content, prompt=prompt)
-        or "todo-result",
-    )
-
-    result = server.todo_emails(
-        params=server.TodoEmailsParams(lanid="user01", name="张三"),
-        ctx=FakeContext(),
-    )
-
-    assert result.content == "todo_emails 执行成功"
-    assert result.structured_content == {"results": "todo-result"}
-    assert "Action required" in captured["content"]
-    assert captured["prompt"] == server.EMAIL_TODO
 
 
 def test_identity_lookup_failure_returns_fixed_error_code(
@@ -348,89 +321,8 @@ def test_create_meeting_rejects_end_not_after_start(
     assert calls == []
 
 
-def test_summary_yesterday_bounds_model_input(
-    monkeypatch, load_mcp_server
-):
-    server = load_mcp_server()
-    captured = {}
-    messages = [
-        SimpleNamespace(
-            subject=f"subject-{index}",
-            text_body="x" * 5000,
-            body="",
-            sender=SimpleNamespace(name="Sender"),
-        )
-        for index in range(50)
-    ]
-
-    class SummaryClient:
-        def get_emails(self, *args, **kwargs):
-            captured["query"] = kwargs
-            return messages
-
-    monkeypatch.setattr(
-        server,
-        "initialize_outlook_client",
-        lambda params, ctx=None: SummaryClient(),
-    )
-    monkeypatch.setattr(
-        server,
-        "call_llm",
-        lambda content, prompt: captured.update(content=content) or "summary",
-    )
-
-    result = server.summary_yesterday(
-        params=server.SummaryYesterdayParams(
-            lanid="user01",
-            name="张三",
-        ),
-        ctx=FakeContext(),
-    )
-
-    assert result.content == "summary_yesterday 执行成功"
-    assert captured["query"]["limit"] == 50
-    assert len(captured["content"]) <= 60000
 
 
-def test_todo_emails_bounds_model_input(
-    monkeypatch, load_mcp_server
-):
-    server = load_mcp_server()
-    captured = {}
-    messages = [
-        SimpleNamespace(
-            subject=f"subject-{index}",
-            text_body="x" * 5000,
-            body="",
-            sender=SimpleNamespace(name="Sender", email_address="sender@example.com"),
-            importance="Normal",
-            flag_status=0,
-        )
-        for index in range(20)
-    ]
-
-    class TodoClient:
-        def get_emails(self, *args, **kwargs):
-            return messages
-
-    monkeypatch.setattr(
-        server,
-        "initialize_outlook_client",
-        lambda params, ctx=None: TodoClient(),
-    )
-    monkeypatch.setattr(
-        server,
-        "call_llm",
-        lambda content, prompt: captured.update(content=content) or "todo",
-    )
-
-    result = server.todo_emails(
-        params=server.TodoEmailsParams(lanid="user01", name="张三"),
-        ctx=FakeContext(),
-    )
-
-    assert result.content == "todo_emails 执行成功"
-    assert len(captured["content"]) <= 60000
 
 
 def test_draft_routes_to_current_mailbox_client_without_password_header(
@@ -440,8 +332,8 @@ def test_draft_routes_to_current_mailbox_client_without_password_header(
     calls = []
 
     class DraftClient:
-        def create_email_draft(self, subject, body, recipients):
-            calls.append((subject, body, recipients))
+        def create_draft(self, subject, body, to_emails, **kwargs):
+            calls.append((subject, body, to_emails))
             return True
 
     monkeypatch.setattr(
@@ -463,7 +355,7 @@ def test_draft_routes_to_current_mailbox_client_without_password_header(
 
     assert result.content == "create_mail_draft 执行成功"
     assert calls == [
-        ("Subject", "Body", ["one@example.com", "two@example.com"])
+        ("Subject", "Body", "one@example.com; two@example.com")
     ]
 
 
@@ -471,8 +363,8 @@ def test_draft_reports_client_save_failure(monkeypatch, load_mcp_server):
     server = load_mcp_server()
 
     class DraftClient:
-        def create_email_draft(self, subject, body, recipients):
-            return False
+        def create_draft(self, subject, body, to_emails, **kwargs):
+            raise server.ToolOperationError("EXCHANGE_WRITE_FAILED", "草稿保存失败。")
 
     monkeypatch.setattr(
         server,
@@ -544,7 +436,7 @@ def test_tool_errors_do_not_log_request_or_exception_payload(
     )
 
     class FailingClient:
-        def create_email_draft(self, subject, body, recipients):
+        def create_draft(self, subject, body, to_emails, **kwargs):
             raise RuntimeError(sentinels[2])
 
     monkeypatch.setattr(

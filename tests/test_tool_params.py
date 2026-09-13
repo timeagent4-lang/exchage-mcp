@@ -7,15 +7,11 @@ from tool_params import (
     ListEmailsParams,
     ListMeetingsParams,
     SearchMailParams,
-    SummaryYesterdayParams,
-    TodoEmailsParams,
 )
 
 
 PARAM_TYPES = (
     ListEmailsParams,
-    TodoEmailsParams,
-    SummaryYesterdayParams,
     SearchMailParams,
     CreateMailDraftParams,
     CreateMeetingParams,
@@ -51,7 +47,6 @@ def test_only_requester_fields_are_trimmed():
 
 
 def test_business_defaults_and_required_meeting_start():
-    assert SummaryYesterdayParams(lanid="u", name="张三").unread_only is False
     assert SearchMailParams(lanid="u", name="张三", query="q").limit == 10
     assert (
         CreateMailDraftParams(lanid="u", name="张三", subject="s", body="b").to_emails

@@ -10,9 +10,8 @@ from fastmcp import Context, FastMCP
 from fastmcp.tools.tool import ToolResult
 
 from config import OutlookConfig
-from llm.prompts import EMAIL_SUMMARY, EMAIL_TODO, EMAIL_YESTERDAY
-from llm.utils import call_llm, remove_blank_lines
 from outlook_client import OutlookClient
+from tool_support import ToolOperationError
 from tool_params import (
     CreateMailDraftParams,
     CreateMeetingParams,
@@ -20,8 +19,21 @@ from tool_params import (
     ListMeetingsParams,
     RequesterParams,
     SearchMailParams,
-    SummaryYesterdayParams,
-    TodoEmailsParams,
+    ListFoldersParams,
+    GetMessageParams,
+    GetThreadParams,
+    GetAttachmentParams,
+    MailboxOverviewParams,
+    UpdateDraftParams,
+    DeleteDraftParams,
+    SendDraftParams,
+    UpdateMessagesParams,
+    MoveMessagesParams,
+    DeleteMessagesParams,
+    GetEventParams,
+    UpdateEventParams,
+    RespondToEventParams,
+    CancelEventParams,
 )
 from utils.audit import (
     AUDIT_IDENTITY_STATE_KEY,
@@ -51,9 +63,6 @@ mcp.add_middleware(tool_audit)
 install_tool_audit_fallback(mcp, tool_audit)
 
 LOCAL_TIMEZONE = ZoneInfo("Asia/Shanghai")
-LLM_EMAIL_LIMIT = 50
-LLM_BODY_LIMIT = 2000
-LLM_INPUT_LIMIT = 60000
 
 
 def _set_identity_assurance(ctx: Context, value: str) -> None:
@@ -116,6 +125,12 @@ def _tool_failure(
             error_code = "IDENTITY_NAME_MISMATCH"
         elif isinstance(exc, IdentityResolutionError):
             error_code = "IDENTITY_LOOKUP_FAILED"
+        elif isinstance(exc, ToolOperationError):
+            error_code = exc.code
+        elif exc is not None and exc.__class__.__name__ in {"ErrorAccessDenied", "ErrorSendAsDenied", "ErrorImpersonateUserDenied"}:
+            error_code = "EXCHANGE_ACCESS_DENIED"
+        elif exc is not None and exc.__class__.__name__ == "ErrorItemNotFound":
+            error_code = "ITEM_NOT_FOUND"
         elif isinstance(exc, ValueError):
             error_code = "CONFIG_ERROR"
         elif exc is not None and "timeout" in exc.__class__.__name__.lower():
@@ -128,6 +143,7 @@ def _tool_failure(
             "ok": False,
             "error_code": error_code,
             "results": results,
+            **({"message": exc.public_message} if isinstance(exc, ToolOperationError) else {}),
         },
     )
 
@@ -140,8 +156,30 @@ def _format_local_datetime(value) -> Optional[str]:
     return value.astimezone(LOCAL_TIMEZONE).strftime("%Y-%m-%d %H:%M")
 
 
-def _bounded_llm_input(rows) -> str:
-    return remove_blank_lines("\n".join(rows))[:LLM_INPUT_LIMIT]
+def _invoke_tool(tool_name, params, ctx, *, method=None):
+    """Keep all added operations behind the existing per-call identity lookup."""
+    try:
+        client = initialize_outlook_client(params, ctx)
+        values = params.model_dump(exclude={"lanid", "name"})
+        result = getattr(client, method or tool_name)(**values)
+        if isinstance(result, dict) and isinstance(result.get("results"), list):
+            rows = result["results"]
+            failed = sum(row.get("success") is False for row in rows)
+            payload = {**result, "ok": failed == 0,
+                       "success_count": len(rows) - failed, "failed_count": failed}
+            if failed:
+                code = "BATCH_FAILED" if failed == len(rows) else "BATCH_PARTIAL_FAILURE"
+                payload["error_code"] = code
+            status = "执行成功" if failed == 0 else "执行失败" if failed == len(rows) else "部分失败"
+            return ToolResult(content=f"{tool_name} {status}", structured_content=payload)
+        if isinstance(result, dict) and "items" in result:
+            payload = {"results": result["items"], **{key: value for key, value in result.items() if key != "items"}}
+        else:
+            payload = {"results": result}
+        waiting = isinstance(result, dict) and result.get("confirmation_required") is True
+        return ToolResult(content=f"{tool_name} {'待确认' if waiting else '执行成功'}", structured_content=payload)
+    except Exception as exc:
+        return _tool_failure(tool_name, exc=exc)
 
 
 @mcp.tool(name="list_emails", exclude_args=["ctx"])
@@ -167,6 +205,7 @@ def list_emails(
             received = getattr(email, "datetime_received", None)
             result.append(
                 {
+                    "id": getattr(email, "id", None),
                     "subject": getattr(email, "subject", None),
                     "sender": _sender_email(email),
                     "datetime_received": _format_local_datetime(received),
@@ -182,115 +221,14 @@ def list_emails(
         return _tool_failure("list_emails", exc=exc, results=None)
 
 
-@mcp.tool(name="todo_emails", exclude_args=["ctx"])
-def todo_emails(
-    params: TodoEmailsParams,
-    ctx: Context = None,
-) -> ToolResult:
-    """从当前登录用户的邮件中提取待办事项。"""
-
-    try:
-        outlook_client = initialize_outlook_client(params, ctx)
-
-        tz = LOCAL_TIMEZONE
-        end_date = datetime.now(tz)
-        start_date = end_date - timedelta(days=14)
-        emails = outlook_client.get_emails(
-            start_date=start_date,
-            end_date=end_date,
-            limit=20,
-        )
-
-        rows = [
-            "序号|邮件主题|邮件正文|发件人|发件人邮箱|重要标识|待办邮件标识"
-        ]
-        count = 0
-        for email in emails:
-            flag = "是" if getattr(email, "flag_status", None) == 2 else "否"
-            rows.append(
-                f"{count}|{getattr(email, 'subject', '')}|"
-                f"{_email_text(email, limit=LLM_BODY_LIMIT)}|{_sender_name(email)}|"
-                f"{_sender_email(email) or ''}|"
-                f"{getattr(email, 'importance', '')}|{flag}"
-            )
-            count += 1
-
-        logger.info("待办提取准备完成: email_count=%s", count)
-        summary = call_llm(_bounded_llm_input(rows), EMAIL_TODO)
-        return ToolResult(
-            content="todo_emails 执行成功",
-            structured_content={"results": summary},
-        )
-    except Exception as exc:
-        return _tool_failure("todo_emails", exc=exc, results="")
-
-
-@mcp.tool(name="summary_yesterday", exclude_args=["ctx"])
-def summary_yesterday(
-    params: SummaryYesterdayParams,
-    ctx: Context = None,
-) -> ToolResult:
-    """总结当前登录用户最近一天的邮件。"""
-
-    try:
-        outlook_client = initialize_outlook_client(params, ctx)
-        tz = LOCAL_TIMEZONE
-        end_date = datetime.now(tz)
-        start_date = end_date - timedelta(days=1)
-        emails = outlook_client.get_emails(
-            start_date=start_date,
-            end_date=end_date,
-            limit=LLM_EMAIL_LIMIT,
-            unread_only=params.unread_only,
-        )
-
-        rows = ["序号|邮件主题|邮件正文|发件人"]
-        for index, email in enumerate(emails):
-            rows.append(
-                f"{index}|{getattr(email, 'subject', '')}|"
-                f"{_email_text(email, limit=LLM_BODY_LIMIT)}|{_sender_name(email)}"
-            )
-        logger.info("昨日邮件总结准备完成: email_count=%s", len(rows) - 1)
-        summary = call_llm(
-            _bounded_llm_input(rows),
-            EMAIL_YESTERDAY,
-        )
-        return ToolResult(
-            content="summary_yesterday 执行成功",
-            structured_content={"results": summary},
-        )
-    except Exception as exc:
-        return _tool_failure("summary_yesterday", exc=exc, results="")
-
-
 @mcp.tool(name="search_mail", exclude_args=["ctx"])
 def search_mail(
     params: SearchMailParams,
     ctx: Context = None,
 ) -> ToolResult:
-    """搜索当前登录用户的收件箱。"""
+    """搜索本人三个邮件文件夹。query 为主题关键词；aqs 为高级查询，两者及结构化筛选不可混用。"""
 
-    try:
-        outlook_client = initialize_outlook_client(params, ctx)
-        emails = outlook_client.search(params.query, limit=params.limit)
-        result = []
-        for email in emails:
-            received = getattr(email, "datetime_received", None)
-            result.append(
-                {
-                    "subject": getattr(email, "subject", None),
-                    "sender": _sender_email(email),
-                    "datetime_received": _format_local_datetime(received),
-                    "body": _email_text(email, limit=10000),
-                }
-            )
-        logger.info("邮件搜索完成: result_count=%s", len(result))
-        return ToolResult(
-            content="search_mail 执行成功",
-            structured_content={"results": result},
-        )
-    except Exception as exc:
-        return _tool_failure("search_mail", exc=exc, results=[])
+    return _invoke_tool("search_mail", params, ctx, method="search_messages")
 
 
 @mcp.tool(name="create_mail_draft", exclude_args=["ctx"])
@@ -298,28 +236,9 @@ def create_mail_draft(
     params: CreateMailDraftParams,
     ctx: Context = None,
 ) -> ToolResult:
-    """在当前登录用户的邮箱中创建邮件草稿。"""
+    """新建、回复、全部回复或转发草稿，返回草稿 ID；仅保存，使用 send_draft 发送。"""
 
-    try:
-        outlook_client = initialize_outlook_client(params, ctx)
-        recipients = [
-            value.strip()
-            for value in params.to_emails.split(";")
-            if value.strip()
-        ]
-        success = outlook_client.create_email_draft(
-            params.subject,
-            params.body,
-            recipients,
-        )
-        if success is not True:
-            return _tool_failure(
-                "create_mail_draft",
-                error_code="EXCHANGE_WRITE_FAILED",
-            )
-        return ToolResult(content="create_mail_draft 执行成功")
-    except Exception as exc:
-        return _tool_failure("create_mail_draft", exc=exc)
+    return _invoke_tool("create_mail_draft", params, ctx, method="create_draft")
 
 
 def _parse_meeting_time(
@@ -431,6 +350,7 @@ def list_meetings(
             organizer = getattr(meeting, "organizer", None)
             result.append(
                 {
+                    "id": getattr(meeting, "id", None),
                     "subject": getattr(meeting, "subject", None),
                     "start": _format_local_datetime(start),
                     "end": _format_local_datetime(end),
@@ -450,6 +370,96 @@ def list_meetings(
         )
     except Exception as exc:
         return _tool_failure("list_meetings", exc=exc, results=[])
+
+
+@mcp.tool(name="list_folders", exclude_args=["ctx"])
+def list_folders(params: ListFoldersParams, ctx: Context = None) -> ToolResult:
+    """列出当前员工的收件箱、草稿箱和已发送邮件。"""
+    return _invoke_tool("list_folders", params, ctx)
+
+
+@mcp.tool(name="get_message", exclude_args=["ctx"])
+def get_message(params: GetMessageParams, ctx: Context = None) -> ToolResult:
+    """读取当前员工邮件详情。body_offset 可继续读取被截断正文；clean_body 默认关闭。"""
+    return _invoke_tool("get_message", params, ctx)
+
+
+@mcp.tool(name="get_thread", exclude_args=["ctx"])
+def get_thread(params: GetThreadParams, ctx: Context = None) -> ToolResult:
+    """按指定邮件的会话 ID 整理本人收件箱及已发送邮件中的往来，支持分页。"""
+    return _invoke_tool("get_thread", params, ctx)
+
+
+@mcp.tool(name="get_attachment", exclude_args=["ctx"])
+def get_attachment(params: GetAttachmentParams, ctx: Context = None) -> ToolResult:
+    """不传附件 ID 时列出附件；info 只读信息，auto/text 按需读取受限文本文件。"""
+    return _invoke_tool("get_attachment", params, ctx)
+
+
+@mcp.tool(name="get_mailbox_overview", exclude_args=["ctx"])
+def get_mailbox_overview(params: MailboxOverviewParams, ctx: Context = None) -> ToolResult:
+    """返回当前员工的邮件概览，不调用 LLM。"""
+    return _invoke_tool("get_mailbox_overview", params, ctx)
+
+
+@mcp.tool(name="update_draft", exclude_args=["ctx"])
+def update_draft(params: UpdateDraftParams, ctx: Context = None) -> ToolResult:
+    """修改当前员工草稿的指定字段，保留其他字段和附件。"""
+    return _invoke_tool("update_draft", params, ctx)
+
+
+@mcp.tool(name="delete_draft", exclude_args=["ctx"])
+def delete_draft(params: DeleteDraftParams, ctx: Context = None) -> ToolResult:
+    """普通删除草稿。默认预览，确认后移至已删除邮件；权限失败不改为永久删除。"""
+    return _invoke_tool("delete_draft", params, ctx)
+
+
+@mcp.tool(name="update_messages", exclude_args=["ctx"])
+def update_messages(params: UpdateMessagesParams, ctx: Context = None) -> ToolResult:
+    """批量修改本人邮件的已读状态和分类，最多 50 封并返回逐项结果。"""
+    return _invoke_tool("update_messages", params, ctx)
+
+
+@mcp.tool(name="move_messages", exclude_args=["ctx"])
+def move_messages(params: MoveMessagesParams, ctx: Context = None) -> ToolResult:
+    """在本人收件箱和已发送邮件间移动普通邮件，返回新 ID；不会发送邮件。"""
+    return _invoke_tool("move_messages", params, ctx)
+
+
+@mcp.tool(name="send_draft", exclude_args=["ctx"])
+def send_draft(params: SendDraftParams, ctx: Context = None) -> ToolResult:
+    """由公邮代表员工发送草稿并保存副本到员工已发送邮件。先预览，再确认；不会自动重试。"""
+    return _invoke_tool("send_draft", params, ctx)
+
+
+@mcp.tool(name="delete_messages", exclude_args=["ctx"])
+def delete_messages(params: DeleteMessagesParams, ctx: Context = None) -> ToolResult:
+    """普通删除本人邮件。先预览再确认；仅移至已删除邮件，最多 50 封。"""
+    return _invoke_tool("delete_messages", params, ctx)
+
+
+@mcp.tool(name="get_event", exclude_args=["ctx"])
+def get_event(params: GetEventParams, ctx: Context = None) -> ToolResult:
+    """按 list_meetings 返回的 ID 读取当前员工会议详情，包括参会者回复。"""
+    return _invoke_tool("get_event", params, ctx)
+
+
+@mcp.tool(name="update_event", exclude_args=["ctx"])
+def update_event(params: UpdateEventParams, ctx: Context = None) -> ToolResult:
+    """修改当前员工会议的指定字段；默认不通知参会人，通知时需先预览确认。"""
+    return _invoke_tool("update_event", params, ctx)
+
+
+@mcp.tool(name="respond_to_event", exclude_args=["ctx"])
+def respond_to_event(params: RespondToEventParams, ctx: Context = None) -> ToolResult:
+    """接受、暂定或拒绝本人会议邀请；先预览再确认。response 为 accept/tentative/decline。"""
+    return _invoke_tool("respond_to_event", params, ctx)
+
+
+@mcp.tool(name="cancel_event", exclude_args=["ctx"])
+def cancel_event(params: CancelEventParams, ctx: Context = None) -> ToolResult:
+    """取消当前员工组织的会议并发送取消通知；先预览再确认。"""
+    return _invoke_tool("cancel_event", params, ctx)
 
 
 if __name__ == "__main__":

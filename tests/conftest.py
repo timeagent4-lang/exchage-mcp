@@ -1,9 +1,25 @@
 import importlib
+import socket
 import sys
 import types
 from types import SimpleNamespace
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def forbid_live_network(monkeypatch):
+    """All tests are offline; live OA/Exchange verification belongs to deployment."""
+    connect, connect_ex = socket.socket.connect, socket.socket.connect_ex
+    def guard(original):
+        def blocked(sock, address):
+            # Windows asyncio creates its self-pipe via a loopback socketpair.
+            if isinstance(address, tuple) and address[0] in ('127.0.0.1', '::1'):
+                return original(sock, address)
+            raise AssertionError("Live network calls are forbidden in the offline test suite")
+        return blocked
+    monkeypatch.setattr(socket.socket, "connect", guard(connect))
+    monkeypatch.setattr(socket.socket, "connect_ex", guard(connect_ex))
 
 
 class FakeToolResult:
@@ -61,13 +77,6 @@ def load_mcp_server(monkeypatch):
         tool_module.ToolResult = FakeToolResult
         prompt_module = types.ModuleType("fastmcp.prompts.prompt")
         prompt_module.TextContent = SimpleNamespace
-
-        dateutil = package("dateutil")
-        dateutil_parser = types.ModuleType("dateutil.parser")
-        dateutil_parser.parse = lambda value: value
-
-        bs4 = types.ModuleType("bs4")
-        bs4.BeautifulSoup = lambda value, *args, **kwargs: value
 
         llm_utils = types.ModuleType("llm.utils")
         llm_utils.call_llm = lambda value, prompt: value
@@ -140,9 +149,6 @@ def load_mcp_server(monkeypatch):
             "fastmcp.tools.tool": tool_module,
             "fastmcp.prompts": package("fastmcp.prompts"),
             "fastmcp.prompts.prompt": prompt_module,
-            "dateutil": dateutil,
-            "dateutil.parser": dateutil_parser,
-            "bs4": bs4,
             "llm": package("llm"),
             "llm.utils": llm_utils,
             "llm.prompts": llm_prompts,

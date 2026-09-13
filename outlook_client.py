@@ -18,6 +18,9 @@ from exchangelib.folders import Inbox
 from exchangelib.protocol import BaseProtocol, NoVerifyHTTPAdapter
 
 from config import OutlookConfig
+from mail_operations import MailOperations
+from write_operations import WriteOperations
+from calendar_operations import CalendarOperations
 
 
 logger = logging.getLogger(__name__)
@@ -34,7 +37,7 @@ except Exception:
     pass
 
 
-class OutlookClient:
+class OutlookClient(MailOperations, WriteOperations, CalendarOperations):
     """使用固定服务凭据访问当前请求者邮箱的 Exchange 客户端。"""
 
     def __init__(self, config: OutlookConfig):
@@ -77,11 +80,11 @@ class OutlookClient:
 
     def get_calendar(self) -> CalendarItem:
         """获取当前请求者的日程。"""
-        return self.account.calendar
+        return self._tool_folder("calendar")
 
     def get_inbox(self) -> Inbox:
         """获取当前请求者的收件箱。"""
-        return self.account.inbox
+        return self._tool_folder("inbox")
 
     def search(self, keyword, limit: int = 10):
         """搜索当前请求者收件箱中主题包含关键词的邮件。"""
@@ -128,7 +131,7 @@ class OutlookClient:
             ]
             draft = CalendarItem(
                 account=self.account,
-                folder=self.account.calendar,
+                folder=self.get_calendar(),
                 subject=subject,
                 start=start_date,
                 end=end_date,
@@ -151,11 +154,16 @@ class OutlookClient:
         limit: int = 10,
     ) -> List[CalendarItem]:
         """获取当前请求者的日程列表。"""
-        return (
+        rows = (
             self.get_calendar()
             .view(start=start_date, end=end_date)
+            .only("id", "changekey", "start")
             .order_by("start")[:limit]
         )
+        return [self._tool_item(row.id, ("calendar",), only_fields=[
+            "subject", "start", "end", "body", "location", "organizer",
+            "required_attendees",
+        ]) for row in rows]
 
     def get_emails(
         self,
@@ -173,10 +181,15 @@ class OutlookClient:
         }
         if unread_only:
             filters["is_read"] = False
-        return (
+        rows = (
             inbox.filter(**filters)
+            .only("id", "changekey", "datetime_received")
             .order_by("-datetime_received")[:limit]
         )
+        fields = ["subject", "sender", "datetime_received", "body", "is_read"]
+        if Message.get_field_by_fieldname("text_body").supports_version(self.account.version):
+            fields.append("text_body")
+        return [self._tool_item(row.id, ("inbox",), only_fields=fields) for row in rows]
 
     def get_emails1(
         self, limit: int = 10, unread_only: bool = False

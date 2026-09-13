@@ -12,13 +12,26 @@ import mcp_server  # noqa: E402
 
 
 EXPECTED_TOOLS = {
+    "cancel_event",
     "create_mail_draft",
     "create_meeting",
+    "delete_draft",
+    "delete_messages",
+    "get_attachment",
+    "get_event",
+    "get_mailbox_overview",
+    "get_message",
+    "get_thread",
     "list_emails",
+    "list_folders",
     "list_meetings",
+    "move_messages",
+    "respond_to_event",
     "search_mail",
-    "summary_yesterday",
-    "todo_emails",
+    "send_draft",
+    "update_draft",
+    "update_event",
+    "update_messages",
 }
 FORBIDDEN_ARGUMENTS = {
     "ctx",
@@ -70,7 +83,7 @@ async def verify() -> None:
     _verify_tool_schemas(tools)
 
     print("REPRODUCTION_OK")
-    print("TOOL_COUNT=7")
+    print(f"TOOL_COUNT={len(actual_tools)}")
     print("TOOLS=" + ",".join(sorted(actual_tools)))
 
 
