@@ -11,15 +11,12 @@ from typing import Any, Dict
 
 import requests
 
-
 HEADERS = {
     "Content-Type": "application/json; charset=utf-8",
 }
 
 _sequence = itertools.count(1)
-_LOCAL_PART_PATTERN = re.compile(
-    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$"
-)
+_LOCAL_PART_PATTERN = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$")
 _DOMAIN_LABEL_PATTERN = re.compile(r"^[A-Za-z0-9-]+$")
 
 
@@ -64,10 +61,7 @@ def _load_settings() -> Dict[str, Any]:
         "OA_TLR_NO",
         "OA_TIMEOUT",
     )
-    settings = {
-        name: str(os.getenv(name) or "").strip()
-        for name in names
-    }
+    settings = {name: str(os.getenv(name) or "").strip() for name in names}
     missing = [name for name, value in settings.items() if not value]
     if missing:
         raise ValueError("缺少 OA 联系人查询配置: " + ", ".join(missing))
@@ -91,10 +85,7 @@ def _build_request_body(landid: str, settings: Dict[str, Any]) -> dict:
     cnsmr_seq_no = f"{timestamp}{random.randint(1000, 9999)}"
     sequence_number = next(_sequence)
     sequence_number_text = f"{sequence_number:012d}"
-    glbl_seq_no = (
-        f"{settings['OA_CNSMR_SYS_ID']}{txn_dt}{txn_tm}"
-        f"{sequence_number_text}"
-    )
+    glbl_seq_no = f"{settings['OA_CNSMR_SYS_ID']}{txn_dt}{txn_tm}{sequence_number_text}"
 
     return {
         "Head": {
@@ -136,9 +127,7 @@ def _normalize_email(value: object) -> str:
         or len(email) > 254
         or email.count("@") != 1
         or any(
-            character.isspace()
-            or ord(character) < 32
-            or ord(character) == 127
+            character.isspace() or ord(character) < 32 or ord(character) == 127
             for character in email
         )
     ):

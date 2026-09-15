@@ -85,9 +85,7 @@ def test_resolver_sends_only_lanid_and_returns_verified_identity(
     )
     assert captured["url"] == "https://oa.example.com/contact/search"
     assert captured["timeout"] == 30
-    assert captured["headers"] == {
-        "Content-Type": "application/json; charset=utf-8"
-    }
+    assert captured["headers"] == {"Content-Type": "application/json; charset=utf-8"}
     assert payload["Body"] == {
         "EmlNm": "",
         "LANIDCd": "user01",

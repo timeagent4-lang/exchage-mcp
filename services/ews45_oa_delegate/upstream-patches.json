@@ -1,4 +1,5 @@
 {
+  "ewsmcp/main.py": "Disable the no-OA entrypoint; only python -m ews_oa is installed and supported.",
   "tests/test_north_star.py": "End-to-end business fixture implements new scoped-fetch gateway interface; output-budget assertions retained.",
   "ewsmcp/tools/writes.py": "Route all raw item fetches through DelegateGateway scope before body/write.",
   "ewsmcp/tools/mail_read.py": "Route raw mail and attachment parent fetches through DelegateGateway scope.",

@@ -6,6 +6,8 @@ import sys
 
 
 def main() -> None:
+    raise SystemExit('Upstream no-OA entrypoint disabled. Run python -m ews_oa instead.')
+    # Imported code below is retained only as upstream reference, never executed.
     from .config import get_settings
 
     settings = get_settings()

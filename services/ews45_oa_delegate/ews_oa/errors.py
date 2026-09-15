@@ -2,17 +2,17 @@
 
 
 class AdapterError(Exception):
-    def __init__(self, code: str, stage: str = 'validation'):
+    def __init__(self, code: str, stage: str = "validation"):
         self.code = code
         self.stage = stage
         super().__init__(code)
 
 
 class ScopeError(AdapterError):
-    def __init__(self, code='ITEM_OUT_OF_SCOPE'):
-        super().__init__(code, 'scope')
+    def __init__(self, code="ITEM_OUT_OF_SCOPE"):
+        super().__init__(code, "scope")
 
 
 class OperationBlocked(AdapterError):
-    def __init__(self, code='OPERATION_BLOCKED'):
-        super().__init__(code, 'confirmation')
+    def __init__(self, code="OPERATION_BLOCKED"):
+        super().__init__(code, "confirmation")
