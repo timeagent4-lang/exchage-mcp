@@ -37,7 +37,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `S/ewsmcp/` | 导入固定上游全部 Python 业务包，针对范围/代理语义做可追踪补丁 |
-| `S/tests/upstream/` | 导入上游离线测试；保留历史验证证据，安全语义变化逐项说明 |
+| `S/tests/` | 导入上游离线测试；保留历史验证证据，安全语义变化逐项说明 |
 | `S/pyproject.toml`, `S/requirements.lock`, `S/requirements-dev.lock` | 独立打包与完整依赖锁定 |
 | `S/UPSTREAM.md`, `S/upstream-manifest.json`, `S/LICENSE.upstream` | 来源、Git blob 清单、上游原始内容与本地修改记录 |
 | `S/ews_oa/identity.py`, `S/ews_oa/oa_protocol.py` | 身份数据类、OA 查号/姓名匹配协议 |
@@ -49,9 +49,11 @@
 | `S/ews_oa/mirror.py` | 按邮箱和文件夹授权控制同步/缓存读取 |
 | `S/ews_oa/server.py`, `S/ews_oa/main.py`, `S/ews_oa/__main__.py` | 唯一受控 MCP/SSE 启动入口 |
 | `S/tests/adapter/` | 身份、多邮箱、安全、传输和集成测试 |
-| `S/tests/conftest.py` | 默认禁止真实网络的公共测试约束 |
+| `S/tests/conftest.py`, `S/offline_guard.py` | 原版 fixtures 与默认禁止真实网络的测试插件 |
 | `S/scripts/verify_contract.py` | 离线导出 28 工具合同并验证来源、默认配置 |
 | `S/docs/`, `S/.env.example`, `S/Dockerfile` | 内网启动、权限、测试和回滚说明 |
+
+目录复核：上游部分测试和脚本以 tests 的父目录查找 ewsmcp/scripts/docs，故保持其原始 `S/tests/` 层级；新增测试单独放 `S/tests/adapter/`。不通过错误根目录导致的空扫描制造通过。
 
 ## 已核实的上游接缝
 
@@ -65,7 +67,7 @@
 
 ## Task 1：固定源码与可复现离线基线
 
-**Files:** 创建 `S/ewsmcp/`、`S/tests/upstream/`、`S/LICENSE.upstream`、`S/UPSTREAM.md`、`S/upstream-manifest.json`、`S/pyproject.toml`、两个锁文件、`S/tests/conftest.py`、`S/tests/adapter/test_provenance.py`。
+**Files:** 创建 `S/ewsmcp/`、`S/tests/`、`S/offline_guard.py`、`S/LICENSE.upstream`、`S/UPSTREAM.md`、`S/upstream-manifest.json`、`S/pyproject.toml`、两个锁文件、`S/tests/conftest.py`、`S/tests/adapter/test_provenance.py`。
 
 **Interfaces:** 输入为固定 Git tree/blob；产出可导入的原始 `ewsmcp` 包与原版测试。后续任务不得更新上游 SHA。
 
@@ -89,8 +91,8 @@ def test_imported_files_match_pinned_blobs():
 - [ ] 执行 `python -m pytest tests/adapter/test_provenance.py -q`，确认缺失来源文件导致失败；若测试依赖未安装，先建新虚拟环境安装 pytest，再执行，不能将 pytest 缺失当成功的红灯。
 - [ ] 经 GitHub tree/blob API 或可用 Git 连接读取固定版本，将 `v5/ewsmcp`、`v5/tests`、必要离线脚本/文档和根 LICENSE 导入对应目录。使用 `apply_patch` 保存文本；Git blob 校验必须基于原始 LF 字节，新增子目录 `.gitattributes` 固定源码/清单为 LF。
 - [ ] 导入上游 `pyproject.toml` 的依赖约束，在新项目增加显式 `requests`、Starlette 和开发依赖；不导入上游 `.env` 实际值、不执行 `live_smoke.py`。独立虚拟环境解析并锁定全依赖，记录 Python/平台；分别验证 Python 3.12 Linux 安装路径和本地测试路径，未实际运行的平台只标未测。
-- [ ] 在公共 conftest 阻断非回环 `socket.connect/connect_ex`，防止原版测试意外连接 OA/Exchange；不得读取根目录 `.env`。新服务测试仅使用 `example.com` 合成身份。
-- [ ] 运行来源测试和 `python -m pytest tests/upstream -q`，记录原版基线输出。若失败，区分环境、上游和导入错误，先报告阻塞，不能删除测试继续。
+- [ ] 在公共 `offline_guard.py` pytest 插件（addopts 显式启用）阻断非回环 `socket.connect/connect_ex`，防止原版测试意外连接 OA/Exchange；不得读取根目录 `.env`。新服务测试仅使用 `example.com` 合成身份。
+- [ ] 运行来源测试和 `python -m pytest tests -q`，记录原版基线输出。若失败，区分环境、上游和导入错误，先报告阻塞，不能删除测试继续。
 - [ ] 原始导入提交后，将来源校验转为“Git 中导入基线 blob + 当前允许补丁清单”校验，记录每个修改文件，不要求修改后的业务文件仍等于原始 blob。提交 `chore: vendor pinned EWS 4.5 offline baseline`。
 
 ## Task 2：OA 与配置的独立实现
@@ -259,7 +261,7 @@ def test_sdk_trash_argument_is_not_a_response_label(sdk_test_message):
 - [ ] 回复/全部回复/转发保留 SDK 原始关联对象；逐项覆盖 Reply-To、From、代理 Sender、无可回复地址、明确收件人参数行为、去重与不扩散 Bcc。缺少可信收件人时明确失败，不任意回退到服务账号。
 - [ ] get_thread 按允许的 Inbox/Sent 分别查询并报告覆盖缺失，不因 Sent 无权而吞掉 Inbox；附件先校验父邮件，默认读取上限 5 MiB、输出最多 20,000 字符，导出只能写当前邮箱受控目录，不接受任意路径。
 - [ ] 批量更新/移动跳过会议语义对象并给出固定错误；普通邮件部分成功保持逐项结果。新 ID 不存在时返回 unknown，不伪造回执。
-- [ ] 运行 `python -m pytest tests/adapter/test_mail_delegate.py tests/adapter/test_sdk_write_boundary.py tests/upstream/test_mail_read.py tests/upstream/test_writes.py -q`；上游预期因安全语义变化而调整时必须保留原因和替代断言。提交 `feat: adapt delegated mail writes and native reply flow`。
+- [ ] 运行 `python -m pytest tests/adapter/test_mail_delegate.py tests/adapter/test_sdk_write_boundary.py tests/test_mail_read.py tests/test_writes.py -q`；上游预期因安全语义变化而调整时必须保留原因和替代断言。提交 `feat: adapt delegated mail writes and native reply flow`。
 
 ## Task 7：日历、人员、任务及自动回复
 
@@ -321,7 +323,7 @@ async def test_waiting_on_without_mirror_is_not_empty_success():
 - [ ] 每次缓存返回前重新检查涉及源文件夹在线权限；失败不退回旧缓存。同步逐文件夹捕获安全错误，不把一个目录失败视为全部不可用；覆盖范围与水位原样返回。
 - [ ] 内容镜像默认保留窗口 365 天、附件临时文件最多 24 小时；清理仅在验证过的每邮箱数据目录，删除镜像旧内容不删除账本未知记录。SQLite 删除后需明确说明普通清理不是磁盘安全擦除。
 - [ ] waiting_on 至少需要 Sent 和用于判定回复的 Inbox 覆盖；缺任一项时标 partial，不把未同步回复当作已知未回复。撤权、离线、空目录、已同步零结果分别测试。
-- [ ] 执行 `python -m pytest tests/adapter/test_mirror_scope.py tests/upstream/test_cache_store.py tests/upstream/test_sync_engine.py -q`，通过后提交 `feat: scope mirror access and report incomplete follow-up coverage`。
+- [ ] 执行 `python -m pytest tests/adapter/test_mirror_scope.py tests/test_cache_store.py tests/test_sync_engine.py -q`，通过后提交 `feat: scope mirror access and report incomplete follow-up coverage`。
 
 ## Task 9：真实 MCP/SSE 入口、交付与回归
 

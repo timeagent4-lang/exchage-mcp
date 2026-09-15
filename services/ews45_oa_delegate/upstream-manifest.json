@@ -1,0 +1,266 @@
+{
+  "repository": "azizmazrou/ews-mcp",
+  "commit": "d34f69f148c9e67f8324f84add0f803c516fecf6",
+  "files": [
+    {
+      "source_path": "LICENSE",
+      "destination_path": "LICENSE.upstream",
+      "blob_sha": "168200ca5da858b8c2fd30165af8f7ecb6f4a224"
+    },
+    {
+      "source_path": "v5/DESIGN.md",
+      "destination_path": "DESIGN.md",
+      "blob_sha": "d58cb2e2f633b038300788c4af49e33ec73c0c3e"
+    },
+    {
+      "source_path": "v5/docs/API.md",
+      "destination_path": "docs/API.md",
+      "blob_sha": "e44f129e1c325d3122b35eec936830e0fbbbd586"
+    },
+    {
+      "source_path": "v5/ewsmcp/__init__.py",
+      "destination_path": "ewsmcp/__init__.py",
+      "blob_sha": "2690adfda4d2198d7cba75931aa8a7219fe6842e"
+    },
+    {
+      "source_path": "v5/ewsmcp/audit.py",
+      "destination_path": "ewsmcp/audit.py",
+      "blob_sha": "9613ccc78636f16c206c6de6d040506f3ba7b1c4"
+    },
+    {
+      "source_path": "v5/ewsmcp/bodyclean.py",
+      "destination_path": "ewsmcp/bodyclean.py",
+      "blob_sha": "6ccdc374ed415fa608d58bb1235f22b3d678467c"
+    },
+    {
+      "source_path": "v5/ewsmcp/cache/__init__.py",
+      "destination_path": "ewsmcp/cache/__init__.py",
+      "blob_sha": "9c7baa98e207fc8c529ee0c00565a33ee1b0cdd1"
+    },
+    {
+      "source_path": "v5/ewsmcp/cache/store.py",
+      "destination_path": "ewsmcp/cache/store.py",
+      "blob_sha": "0ec888b973e903a846a09372f24b63bfee7c100b"
+    },
+    {
+      "source_path": "v5/ewsmcp/cache/sync.py",
+      "destination_path": "ewsmcp/cache/sync.py",
+      "blob_sha": "1210ec08875d3c06882b60a766a2a4f0e776c34c"
+    },
+    {
+      "source_path": "v5/ewsmcp/config.py",
+      "destination_path": "ewsmcp/config.py",
+      "blob_sha": "c52dc1f6109de5356bf611b83faaf29e607763fb"
+    },
+    {
+      "source_path": "v5/ewsmcp/confirm.py",
+      "destination_path": "ewsmcp/confirm.py",
+      "blob_sha": "7c18b3d561cb418ba46798c7ecfdde8e1c9fff72"
+    },
+    {
+      "source_path": "v5/ewsmcp/dates.py",
+      "destination_path": "ewsmcp/dates.py",
+      "blob_sha": "e684578bc1a9aa66e9f7a4fdb9cd50dfcc0b1835"
+    },
+    {
+      "source_path": "v5/ewsmcp/dto.py",
+      "destination_path": "ewsmcp/dto.py",
+      "blob_sha": "1ada9caf90b1b4d1445c0e046c699dd760bdd26b"
+    },
+    {
+      "source_path": "v5/ewsmcp/errors.py",
+      "destination_path": "ewsmcp/errors.py",
+      "blob_sha": "a34085e0dacf54c93469cacffc60dd1fd30f33fe"
+    },
+    {
+      "source_path": "v5/ewsmcp/gateway/__init__.py",
+      "destination_path": "ewsmcp/gateway/__init__.py",
+      "blob_sha": "3fea714caee4ed8a38374391a874b32e9e551045"
+    },
+    {
+      "source_path": "v5/ewsmcp/gateway/client.py",
+      "destination_path": "ewsmcp/gateway/client.py",
+      "blob_sha": "f5195fb70e858a0ab947355c747265e76cb40d33"
+    },
+    {
+      "source_path": "v5/ewsmcp/gateway/connection.py",
+      "destination_path": "ewsmcp/gateway/connection.py",
+      "blob_sha": "0ab6fc443f35d0c26cd7299524a422ae76639054"
+    },
+    {
+      "source_path": "v5/ewsmcp/http.py",
+      "destination_path": "ewsmcp/http.py",
+      "blob_sha": "6408649c2c276853c84dac70607ca8069655044c"
+    },
+    {
+      "source_path": "v5/ewsmcp/ids.py",
+      "destination_path": "ewsmcp/ids.py",
+      "blob_sha": "306e4a8246041348cb53d84652f2dcb5c0f256c3"
+    },
+    {
+      "source_path": "v5/ewsmcp/main.py",
+      "destination_path": "ewsmcp/main.py",
+      "blob_sha": "c058e628e581db7fcc8636571ac0091f471ea112"
+    },
+    {
+      "source_path": "v5/ewsmcp/normalize.py",
+      "destination_path": "ewsmcp/normalize.py",
+      "blob_sha": "83a0507f6f9647555eb03f97292765ca70e959f6"
+    },
+    {
+      "source_path": "v5/ewsmcp/semantic.py",
+      "destination_path": "ewsmcp/semantic.py",
+      "blob_sha": "9cbc6e465f7c44b02351e7e2856c89482cdc143d"
+    },
+    {
+      "source_path": "v5/ewsmcp/server.py",
+      "destination_path": "ewsmcp/server.py",
+      "blob_sha": "3daa781caef703dd4709725b7a1a01fcb9491e2e"
+    },
+    {
+      "source_path": "v5/ewsmcp/tools/__init__.py",
+      "destination_path": "ewsmcp/tools/__init__.py",
+      "blob_sha": "0323549f661441956ac9e086450f94cee77089f7"
+    },
+    {
+      "source_path": "v5/ewsmcp/tools/base.py",
+      "destination_path": "ewsmcp/tools/base.py",
+      "blob_sha": "a2d9f8808ad6cb52fae91fa958c433f76a923fb0"
+    },
+    {
+      "source_path": "v5/ewsmcp/tools/calendar_people.py",
+      "destination_path": "ewsmcp/tools/calendar_people.py",
+      "blob_sha": "8dff0afa861f6bece2b0f3daa0a2f54e197fd4be"
+    },
+    {
+      "source_path": "v5/ewsmcp/tools/mail_read.py",
+      "destination_path": "ewsmcp/tools/mail_read.py",
+      "blob_sha": "96f132a5d945ef9551d500403a6aec81b5b7160a"
+    },
+    {
+      "source_path": "v5/ewsmcp/tools/tasks.py",
+      "destination_path": "ewsmcp/tools/tasks.py",
+      "blob_sha": "cebf58ce2d11a2a4b26535cdada3b5128e811702"
+    },
+    {
+      "source_path": "v5/ewsmcp/tools/writes.py",
+      "destination_path": "ewsmcp/tools/writes.py",
+      "blob_sha": "d11c82def87b782dd1acee48f3b38de1441880a3"
+    },
+    {
+      "source_path": "v5/scripts/dump_tool_table.py",
+      "destination_path": "scripts/dump_tool_table.py",
+      "blob_sha": "62ec7b3caebd6ecfeeb6a0cf52606740869167dd"
+    },
+    {
+      "source_path": "v5/scripts/verify_audit_chain.py",
+      "destination_path": "scripts/verify_audit_chain.py",
+      "blob_sha": "acf9d4be125df56895fce2f761038815bcceef9a"
+    },
+    {
+      "source_path": "v5/tests/conftest.py",
+      "destination_path": "tests/conftest.py",
+      "blob_sha": "d3ea2612ad80873f3b26e458a401158b973f685d"
+    },
+    {
+      "source_path": "v5/tests/test_arabic_search.py",
+      "destination_path": "tests/test_arabic_search.py",
+      "blob_sha": "37a0f811cff12ad17a7658c18b7a3cad0741f720"
+    },
+    {
+      "source_path": "v5/tests/test_audit_persistence.py",
+      "destination_path": "tests/test_audit_persistence.py",
+      "blob_sha": "b7b544eaf26d1b7cec0399c9825abc5705ac30d5"
+    },
+    {
+      "source_path": "v5/tests/test_bodyclean.py",
+      "destination_path": "tests/test_bodyclean.py",
+      "blob_sha": "372d110032725b0c3f02c40e2ebc7766f5d07b4f"
+    },
+    {
+      "source_path": "v5/tests/test_cache_first_reads.py",
+      "destination_path": "tests/test_cache_first_reads.py",
+      "blob_sha": "55bc1f750ec7a7e9073b2340b2f3c99b234e0d9b"
+    },
+    {
+      "source_path": "v5/tests/test_cache_store.py",
+      "destination_path": "tests/test_cache_store.py",
+      "blob_sha": "a75e0be7fba9df0a5968576309cabda10a7dda8a"
+    },
+    {
+      "source_path": "v5/tests/test_calendar_people.py",
+      "destination_path": "tests/test_calendar_people.py",
+      "blob_sha": "e02cf2e9d71245626d06f191ad75334f78944a29"
+    },
+    {
+      "source_path": "v5/tests/test_config_guards.py",
+      "destination_path": "tests/test_config_guards.py",
+      "blob_sha": "a36f2e1afc7669e5ec54d4fbccf50c3283ee1f22"
+    },
+    {
+      "source_path": "v5/tests/test_dispatcher.py",
+      "destination_path": "tests/test_dispatcher.py",
+      "blob_sha": "59e6b154c8349fbb48beb53535e4f086353ec9bb"
+    },
+    {
+      "source_path": "v5/tests/test_docs_match_registry.py",
+      "destination_path": "tests/test_docs_match_registry.py",
+      "blob_sha": "15bebea51b42f0e27ae6d794660049b3316c4ffc"
+    },
+    {
+      "source_path": "v5/tests/test_envelope_contract.py",
+      "destination_path": "tests/test_envelope_contract.py",
+      "blob_sha": "a54ab513178930b45ae52b011b1e1b15a8b4a2bd"
+    },
+    {
+      "source_path": "v5/tests/test_exchangelib_signatures.py",
+      "destination_path": "tests/test_exchangelib_signatures.py",
+      "blob_sha": "a4a53f4e8c484519d4cf3d031260b4d9d259560d"
+    },
+    {
+      "source_path": "v5/tests/test_gateway.py",
+      "destination_path": "tests/test_gateway.py",
+      "blob_sha": "20997ef2698ab0deb9d8ec08942ef8a1b9f1bd41"
+    },
+    {
+      "source_path": "v5/tests/test_http_shim.py",
+      "destination_path": "tests/test_http_shim.py",
+      "blob_sha": "2237227098162226492b02c27cf7b7623f02b128"
+    },
+    {
+      "source_path": "v5/tests/test_ids.py",
+      "destination_path": "tests/test_ids.py",
+      "blob_sha": "96b2694caf59b2623ab964e607a4a05f6b5ed845"
+    },
+    {
+      "source_path": "v5/tests/test_mail_read.py",
+      "destination_path": "tests/test_mail_read.py",
+      "blob_sha": "c34e8dd76f87158972f15f4917f1209bc843dc72"
+    },
+    {
+      "source_path": "v5/tests/test_no_lazy_imports.py",
+      "destination_path": "tests/test_no_lazy_imports.py",
+      "blob_sha": "008033e5c5254ec7037145d3b101282287bd85a4"
+    },
+    {
+      "source_path": "v5/tests/test_north_star.py",
+      "destination_path": "tests/test_north_star.py",
+      "blob_sha": "f3209545544ea8df0680f548e98009dc6ee57a4d"
+    },
+    {
+      "source_path": "v5/tests/test_surface_completion.py",
+      "destination_path": "tests/test_surface_completion.py",
+      "blob_sha": "5acb3fe44910112a9443cba7c73c1348a8b17feb"
+    },
+    {
+      "source_path": "v5/tests/test_sync_engine.py",
+      "destination_path": "tests/test_sync_engine.py",
+      "blob_sha": "24f424c973a80358a899ef868cf8a910e63e802e"
+    },
+    {
+      "source_path": "v5/tests/test_writes.py",
+      "destination_path": "tests/test_writes.py",
+      "blob_sha": "396e79803575de5a695fbf1c99a54ebddcafbc67"
+    }
+  ]
+}

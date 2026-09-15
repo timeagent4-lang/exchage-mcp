@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ews-mcp-oa-delegate"
+version = "4.5.0a1"
+description = "Independent OA/DELEGATE adaptation of pinned EWS MCP 4.5"
+requires-python = ">=3.12"
+dependencies = [
+    "exchangelib==5.0.3",
+    "jsonschema>=4.21",
+    "mcp>=1.27,<2",
+    "pydantic>=2.8",
+    "pydantic-settings>=2.5",
+    "requests>=2.32,<3",
+    "starlette>=0.37,<2",
+    "tzdata",
+    "uvicorn>=0.30",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.4"]
+
+[tool.setuptools.packages.find]
+include = ["ewsmcp*", "ews_oa*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "strict"
+addopts = "-p offline_guard --confcutdir=."
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
