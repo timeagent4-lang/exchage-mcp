@@ -158,14 +158,14 @@ def _project(qs: Any, order: Optional[str] = "-datetime_received") -> Any:
     return qs
 
 
-def _fetch_one(account: Any, raw_id: str, only: Optional[List[str]] = None) -> Any:
+def _fetch_one(ctx: Context, account: Any, raw_id: str, only: Optional[List[str]] = None) -> Any:
     """Fetch a single item by raw EWS id via account.fetch.
 
     account.fetch yields per-item results; a missing/stale id arrives as an
     Exception INSTANCE in the stream — re-raise it so the dispatcher's error
     mapper classifies it (ErrorItemNotFound → not_found + re-search hint).
     """
-    results = list(account.fetch(ids=[(raw_id, None)], only_fields=only))
+    results = ctx.gateway.fetch_scoped(account, [raw_id], kind="mail", only_fields=only)
     if not results:
         raise ToolError(
             "not_found", "Message not found — the id may be stale.",
@@ -491,10 +491,10 @@ async def _get_message(ctx: Context, id: str, format: str = "full",
     if format == "concise":
         # Card projection: never pull the full item (incl. MIME) for a card.
         item = await ctx.gateway.call(
-            lambda account: _fetch_one(account, raw_id, only=list(_PROJECTION)))
+            lambda account: _fetch_one(ctx, account, raw_id, only=list(_PROJECTION)))
         return _stamp({"ok": True, "message": msg_card(item, ctx.aliaser, tz)},
                       "live")
-    item = await ctx.gateway.call(lambda account: _fetch_one(account, raw_id))
+    item = await ctx.gateway.call(lambda account: _fetch_one(ctx, account, raw_id))
     return _stamp({"ok": True, "message": msg_full(
         item, ctx.aliaser, tz, ctx.settings.body_max_chars,
         include_html=bool(include_html),
@@ -573,7 +573,7 @@ async def _get_thread(ctx: Context, id: str, limit: int = 20,
             return _stamp(cached, "cache", as_of)
 
     def work(account: Any) -> Tuple[Any, str, List[Any]]:
-        seed = _fetch_one(account, raw_id)
+        seed = _fetch_one(ctx, account, raw_id)
         conv_obj = getattr(seed, "conversation_id", None)
         conv_id = getattr(conv_obj, "id", None)
         if not conv_id:
@@ -667,7 +667,7 @@ async def _get_attachment(ctx: Context, message_id: str,
     raw_id = message_id
 
     def work(account: Any) -> Dict[str, Any]:
-        item = _fetch_one(account, raw_id, only=["attachments"])
+        item = _fetch_one(ctx, account, raw_id, only=["attachments"])
         atts = list(getattr(item, "attachments", None) or [])
         if not atts:
             raise ToolError("not_found", "This message has no attachments.")

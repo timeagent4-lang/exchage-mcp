@@ -29,7 +29,10 @@ class NoTouchGateway:
         raise AssertionError("EWS folder resolution — cache path failed")
 
 
-class RecordingGateway:
+from gateway_stub import ScopedFetchStub
+
+
+class RecordingGateway(ScopedFetchStub):
     def __init__(self, account=None):
         self.account = account
         self.calls = 0

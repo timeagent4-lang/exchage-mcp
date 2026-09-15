@@ -99,7 +99,7 @@ async def _update_task(ctx: Context, id: str, complete: Optional[bool] = None,
     due_dt = parse_when(due, "due", ctx.settings.ews_tz) if due else None
 
     def work(account: Any) -> Dict[str, Any]:
-        fetched = list(account.fetch(ids=[(id, None)]))
+        fetched = ctx.gateway.fetch_scoped(account, [id], kind="task")
         if not fetched:
             raise ToolError("not_found", "task not found — the id may be stale",
                             hint="Re-run list_tasks for fresh ids.")

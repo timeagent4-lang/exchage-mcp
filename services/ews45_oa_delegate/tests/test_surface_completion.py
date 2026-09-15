@@ -18,7 +18,10 @@ from ewsmcp.tools.base import Context, dispatch
 from test_cache_store import make_row
 
 
-class Gateway:
+from gateway_stub import ScopedFetchStub
+
+
+class Gateway(ScopedFetchStub):
     def __init__(self, account=None):
         self.account = account
         self.calls = 0

@@ -63,7 +63,10 @@ class _Query(list):
         self.refresh_calls += 1
 
 
-class _FakeGateway:
+from gateway_stub import ScopedFetchStub
+
+
+class _FakeGateway(ScopedFetchStub):
     def __init__(self, account):
         self.account = account
 
@@ -257,7 +260,7 @@ def test_get_message_full_shape_and_alias_roundtrip(tmp_path):
     account.fetch = MagicMock(return_value=[item])
     res = _run(ctx, "get_message", id="m1")  # dispatcher resolves m1 -> RAW-1=
     assert res["ok"] is True
-    assert account.fetch.call_args.kwargs["ids"] == [("RAW-1=", None)]
+    assert account.fetch.call_args.args[0] == [("RAW-1=", None)]  # scoped gateway stub saw RAW id
     message = res["message"]
     assert message["id"] == "m1"  # same alias back out
     assert message["internet_message_id"] == "<RAW-1=@corp.example>"

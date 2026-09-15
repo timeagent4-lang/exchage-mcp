@@ -29,6 +29,12 @@ service. Importing all upstream tools is not a production-readiness claim.
 
 ## Local changes to imported files
 
-None at the original source import. Future changes must name the affected
-files and the safety or compatibility reason here, retaining this pinned
-source revision as the comparison baseline.
+Original import commit: `7528152d5d77bd8b8d5b1ea89af419cfec25ed13`.
+The machine-readable `upstream-patches.json` names every imported file
+changed locally and its reason. Provenance tests require unmodified files
+to match original blobs; changed files must be listed and their original
+blobs remain verifiable in Git. Use a normal (not history-less) clone for tests.
+
+Current patch: four business packs route raw item reads through the new
+scoped gateway. Business test doubles implement that interface, while
+adapter tests exercise actual cross-mailbox rejection before content reads.

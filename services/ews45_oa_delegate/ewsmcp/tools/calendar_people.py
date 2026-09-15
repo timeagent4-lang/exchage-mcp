@@ -149,7 +149,7 @@ async def _get_event(ctx: Context, id: str) -> Dict[str, Any]:
     tz = ctx.settings.ews_tz
 
     def work(account: Any) -> Any:
-        results = list(account.fetch(ids=[(id, None)]))
+        results = ctx.gateway.fetch_scoped(account, [id], kind="calendar")
         item = results[0] if results else None
         if isinstance(item, Exception):
             raise item  # dispatcher maps ErrorItemNotFound → not_found + hint
@@ -386,7 +386,7 @@ async def _get_contact(ctx: Context, id: str) -> Dict[str, Any]:
                 if built:
                     return built
             return None
-        fetched = list(account.fetch(ids=[(key, None)]))
+        fetched = ctx.gateway.fetch_scoped(account, [key], kind="contact")
         item = fetched[0] if fetched else None
         if isinstance(item, Exception):
             raise item

@@ -132,10 +132,10 @@ def _prefixed(prefix: str, original_subject: Any) -> str:
     return f"{prefix}{base}"
 
 
-def _fetch_one(account: Any, raw_id: str) -> Any:
+def _fetch_one(ctx: Context, account: Any, raw_id: str, kind: str = "mail") -> Any:
     """account.fetch yields items in input order; missing ids surface as
     in-line exception instances (exchangelib bulk semantics)."""
-    fetched = list(account.fetch([(raw_id, None)]))
+    fetched = ctx.gateway.fetch_scoped(account, [raw_id], kind=kind)
     if not fetched:
         raise ToolError("not_found", "item not found; the id may be stale",
                         hint="Re-run search_messages/list_events for a fresh id.")
@@ -145,12 +145,12 @@ def _fetch_one(account: Any, raw_id: str) -> Any:
     return item
 
 
-def _fetch_many(account: Any, raw_ids: List[str],
+def _fetch_many(ctx: Context, account: Any, raw_ids: List[str],
                 only: Optional[List[str]] = None) -> List[Any]:
     """Bulk fetch with a projection: without only_fields, exchangelib pulls
     the FULL item — including base64 MIME — so a 'mark 50 read' on messages
     with attachments used to move megabytes to flip one boolean each."""
-    return list(account.fetch([(i, None) for i in raw_ids], only_fields=only))
+    return ctx.gateway.fetch_scoped(account, raw_ids, kind="mail", only_fields=only)
 
 
 def _require_bulk(ids: List[str]) -> None:
@@ -224,7 +224,7 @@ async def _create_draft(ctx: Context, *, body: str, mode: str = "new",
                 msg.importance = "High"
             msg.save()  # SAVE_ONLY into Drafts — nothing leaves the mailbox
             return msg.id, getattr(msg, "changekey", None), list(to), list(cc or []), subject or ""
-        original = _fetch_one(account, reply_to)
+        original = _fetch_one(ctx, account, reply_to, kind="mail")
         extra: Dict[str, Any] = {}
         if mode == "reply":
             final_subject = subject or _prefixed("Re: ", getattr(original, "subject", None))
@@ -272,7 +272,7 @@ async def _update_draft(ctx: Context, *, draft_id: str,
         raise ToolError("validation", "nothing to update: pass to/cc/bcc/subject/body")
 
     def work(account: Any) -> Dict[str, Any]:
-        msg = _fetch_one(account, draft_id)
+        msg = _fetch_one(ctx, account, draft_id, kind="draft")
         changed: List[str] = []  # update_fields uses exchangelib field names
         for value, field in ((to, "to_recipients"), (cc, "cc_recipients"),
                              (bcc, "bcc_recipients")):
@@ -301,7 +301,7 @@ async def _update_draft(ctx: Context, *, draft_id: str,
 
 async def _delete_draft(ctx: Context, *, draft_id: str) -> Dict[str, Any]:
     def work(account: Any) -> Dict[str, Any]:
-        msg = _fetch_one(account, draft_id)
+        msg = _fetch_one(ctx, account, draft_id, kind="draft")
         _require_in_drafts(msg, account, "delete_draft")
         msg.move_to_trash()  # reversible — hence write class, no confirm
         return {"deleted": True}
@@ -326,7 +326,7 @@ async def _update_messages(ctx: Context, *, ids: List[str],
 
     def work(account: Any) -> Dict[str, Any]:
         updated, failed = 0, []
-        fetched = _fetch_many(account, ids,
+        fetched = _fetch_many(ctx, account, ids,
                               only=["id", "changekey", "is_read", "categories"])
         for raw_id, item in zip(ids, fetched):
             try:  # per-item isolation: one failure never aborts the batch
@@ -368,7 +368,7 @@ async def _move_messages(ctx: Context, *, ids: List[str],
     def work(account: Any) -> Dict[str, Any]:
         folder = ctx.gateway.resolve_folder(account, to_folder, ctx.aliaser)
         moved, failed = [], []
-        fetched = _fetch_many(account, ids, only=["id", "changekey"])
+        fetched = _fetch_many(ctx, account, ids, only=["id", "changekey"])
         for raw_id, item in zip(ids, fetched):
             try:
                 if isinstance(item, Exception):
@@ -467,7 +467,7 @@ async def _update_event(ctx: Context, *, event_id: str,
     end_dt = parse_when(end, "end", ctx.settings.ews_tz) if end else None
 
     def work(account: Any) -> Dict[str, Any]:
-        item = _fetch_one(account, event_id)
+        item = _fetch_one(ctx, account, event_id, kind="calendar")
         changed: List[str] = []
         for value, field in ((subject, "subject"), (start_dt, "start"),
                              (end_dt, "end"), (location, "location")):
@@ -525,7 +525,7 @@ async def _send_draft_preview(ctx: Context, kwargs: Dict[str, Any]) -> Dict[str,
         raise ToolError("validation", str(e.args[0] if e.args else e))
 
     def work(account: Any) -> Dict[str, Any]:
-        msg = _fetch_one(account, raw_id)
+        msg = _fetch_one(ctx, account, raw_id, kind="draft")
         _require_in_drafts(msg, account, "send_draft")
         return _draft_content(msg)
 
@@ -565,7 +565,7 @@ async def _send_draft(ctx: Context, *, draft_id: str,
             return {**prior["result"], "replayed": True}
 
     def work(account: Any) -> Dict[str, Any]:
-        msg = _fetch_one(account, draft_id)
+        msg = _fetch_one(ctx, account, draft_id, kind="draft")
         _require_in_drafts(msg, account, "send_draft")
         # Draft with an id → SendItem; Exchange moves it from Drafts to Sent.
         msg.send(save_copy=True)
@@ -589,7 +589,7 @@ async def _respond_to_event(ctx: Context, *, event_id: str, response: str,
                         f"response must be one of {sorted(_RESPONSE_METHOD)}, got {response!r}")
 
     def work(account: Any) -> Dict[str, Any]:
-        item = _fetch_one(account, event_id)
+        item = _fetch_one(ctx, account, event_id, kind="calendar")
         kwargs = {"body": message} if message else {}
         # 5.0.3: accept()/tentatively_accept()/decline() build the meeting
         # reply item and send it to the organizer.
@@ -638,7 +638,7 @@ async def _set_oof(ctx: Context, *, state: str,
 async def _cancel_event(ctx: Context, *, event_id: str,
                         message: Optional[str] = None) -> Dict[str, Any]:
     def work(account: Any) -> Dict[str, Any]:
-        item = _fetch_one(account, event_id)
+        item = _fetch_one(ctx, account, event_id, kind="calendar")
         kwargs = {"new_body": message} if message else {}
         # 5.0.3 CalendarItem.cancel() exists (CancelCalendarItem service);
         # Exchange itself rejects the call when we are not the organizer.
@@ -659,7 +659,7 @@ async def _delete_messages(ctx: Context, *, ids: List[str],
 
     def work(account: Any) -> Dict[str, Any]:
         deleted, failed = 0, []
-        fetched = _fetch_many(account, ids, only=["id", "changekey"])
+        fetched = _fetch_many(ctx, account, ids, only=["id", "changekey"])
         for raw_id, item in zip(ids, fetched):
             try:
                 if isinstance(item, Exception):

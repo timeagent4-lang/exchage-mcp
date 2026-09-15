@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 
@@ -23,4 +24,9 @@ def test_imported_files_match_pinned_blobs():
         data = path.read_bytes()
         header = f"blob {len(data)}\0".encode()
         digest = hashlib.sha1(header + data).hexdigest()
-        assert digest == entry["blob_sha"], entry["destination_path"]
+        patches = json.loads((root / 'upstream-patches.json').read_text('utf-8'))
+        if digest != entry['blob_sha']:
+            assert patches.get(entry['destination_path']), entry['destination_path']
+            original = subprocess.check_output(['git', 'cat-file', 'blob', entry['blob_sha']], cwd=root)
+            original_header = f'blob {len(original)}\0'.encode()
+            assert hashlib.sha1(original_header + original).hexdigest() == entry['blob_sha']

@@ -39,7 +39,10 @@ def _fresh_idempotency():
     writes.reset_idempotency_store()
 
 
-class FakeGateway:
+from gateway_stub import ScopedFetchStub
+
+
+class FakeGateway(ScopedFetchStub):
     """async call → fn(account), executed inline."""
 
     def __init__(self, account):

@@ -24,7 +24,10 @@ TZ = ZoneInfo("Asia/Riyadh")
 SPEC = {s.name: s for s in calendar_people.TOOLS}
 
 
-class _FakeGateway:
+from gateway_stub import ScopedFetchStub
+
+
+class _FakeGateway(ScopedFetchStub):
     def __init__(self, account):
         self.account = account
 
@@ -177,7 +180,7 @@ def test_get_event_attendees_body_and_flags(tmp_path):
     alias = ctx.aliaser.alias_for(raw, "e")  # dispatcher will resolve alias→raw
     res = _run(ctx, "get_event", {"id": alias})
     assert res["ok"] is True
-    account.fetch.assert_called_once_with(ids=[(raw, None)])  # handler saw RAW id
+    account.fetch.assert_called_once_with([(raw, None)], only_fields=None)  # scoped gateway stub saw RAW id
     event = res["event"]
     assert event["id"] == alias
     assert event["organizer"] == "Boss <boss@corp.example>"
