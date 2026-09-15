@@ -56,8 +56,9 @@ policy was relaxed.
 
 ### Pending / not claimed
 
-- Remote publication and read-back of this candidate are pending user confirmation.
-  Local files or commits alone are not a GitHub delivery.
+- The user subsequently approved publishing only the independent branch.
+  The delivery receipt must include a remotely read-back commit; local files
+  or commits alone are not a GitHub delivery. No merge, PR or deployment is authorized.
 - Live OA, live Exchange, actual gateway integration, Linux installation and
   Docker build/run have **not** been tested here.
 - No real message was created, sent, moved or deleted; no calendar, task, OOF,
