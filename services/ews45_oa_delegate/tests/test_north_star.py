@@ -29,7 +29,10 @@ from test_cache_store import make_row
 RAW_EWS_ID = "AAMkAGI2TG93AAA" + "x" * 120 + "="  # realistically long
 
 
-class CountingGateway:
+from gateway_stub import ScopedFetchStub
+
+
+class CountingGateway(ScopedFetchStub):
     """Counts EWS round trips; only create_draft may use one."""
 
     def __init__(self, account):
